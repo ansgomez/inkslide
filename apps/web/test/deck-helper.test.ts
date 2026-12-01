@@ -1,0 +1,102 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseDeckMessage } from '../src/deck/messages';
+
+const read = (p: string) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
+const HELPER = read('../src/deck/helper.js');
+const FIXTURE_BODY = /<body[^>]*>([\s\S]*)<\/body>/.exec(read('../e2e/fixtures/deck.html'))![1]!
+  .replace(/<script[\s\S]*?<\/script>/g, '');
+
+let posted: unknown[];
+let added: [string, EventListenerOrEventListenerObject][] = [];
+
+function load(body: string) {
+  document.head.innerHTML = '<title>Slide 1</title>';
+  document.body.innerHTML = body;
+  posted = [];
+  vi.spyOn(window.parent, 'postMessage').mockImplementation((m: unknown) => void posted.push(m));
+  const orig = window.addEventListener.bind(window);
+  vi.spyOn(window, 'addEventListener').mockImplementation(((t: string, l: EventListenerOrEventListenerObject, o?: unknown) => {
+    added.push([t, l]);
+    orig(t, l, o as AddEventListenerOptions);
+  }) as typeof window.addEventListener);
+  // eslint-disable-next-line no-new-func
+  new Function(HELPER)();
+}
+const send = (data: unknown, source: unknown = window.parent) =>
+  window.dispatchEvent(Object.assign(new MessageEvent('message', { data }), { source }));
+
+beforeEach(() => { location.hash = ''; });
+afterEach(() => {
+  vi.restoreAllMocks();
+  added.forEach(([t, l]) => window.removeEventListener(t, l));
+  added = [];
+});
+
+describe('deck helper', () => {
+  it('posts ready', () => {
+    load(FIXTURE_BODY);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toEqual({
+      tag: 'inkslide-deck', type: 'ready', slides: 4, size: [1280, 720], title: 'Slide 1', fragments: [0, 3, 0, 0],
+    });
+    expect(parseDeckMessage(posted[0])).not.toBeNull();
+  });
+
+  it('posts nothing for a non-Marp page', () => {
+    load('<p>hello</p>');
+    expect(posted).toEqual([]);
+  });
+
+  it('ignores messages from other sources', () => {
+    load(FIXTURE_BODY);
+    send({ tag: 'inkslide-deck', type: 'go', slide: 3, fragment: 0 }, null);
+    expect(location.hash).toBe('');
+  });
+
+  it('go sets the hash', () => {
+    load(FIXTURE_BODY);
+    send({ tag: 'inkslide-deck', type: 'go', slide: 3, fragment: 0 });
+    expect(location.hash).toBe('#3');
+  });
+
+  it('step dispatches arrow keys', () => {
+    load(FIXTURE_BODY);
+    const keys: string[] = [];
+    document.addEventListener('keydown', (e) => keys.push(e.key));
+    send({ tag: 'inkslide-deck', type: 'step', dir: 1 });
+    send({ tag: 'inkslide-deck', type: 'step', dir: -1 });
+    expect(keys).toEqual(['ArrowRight', 'ArrowLeft']);
+  });
+
+  it('pause pauses media', () => {
+    load(FIXTURE_BODY + '<video></video><audio></audio>');
+    const spies = [...document.querySelectorAll('video, audio')].map((m) => {
+      const pause = vi.fn();
+      (m as HTMLMediaElement).pause = pause;
+      return pause;
+    });
+    send({ tag: 'inkslide-deck', type: 'pause' });
+    spies.forEach((s) => expect(s).toHaveBeenCalledTimes(1));
+  });
+
+  it('hides controls', () => {
+    load(FIXTURE_BODY);
+    const css = [...document.querySelectorAll('style')].map((s) => s.textContent).join('\n');
+    expect(css).toContain('.bespoke-marp-osc');
+    expect(css).toContain('[class^="ann-"]');
+  });
+
+  it('posts at when the active slide changes', async () => {
+    load(FIXTURE_BODY);
+    const svgs = document.querySelectorAll('svg[data-marpit-svg]');
+    svgs[1]!.classList.add('bespoke-marp-active');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(posted.at(-1)).toEqual({ tag: 'inkslide-deck', type: 'at', slide: 2, fragment: 0 });
+    svgs[1]!.querySelector('[data-marpit-fragment="1"]')!.setAttribute('data-bespoke-marp-fragment', 'active');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(posted.at(-1)).toEqual({ tag: 'inkslide-deck', type: 'at', slide: 2, fragment: 1 });
+  });
+});
