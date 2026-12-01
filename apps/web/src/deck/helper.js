@@ -36,19 +36,36 @@
     for (var n = Math.abs(diff); n > 0; n--) key(diff > 0 ? 'ArrowRight' : 'ArrowLeft');
   }
 
+  var pending = null;
+  function cancelPending() { if (pending) { pending(); pending = null; } }
+
   function go(slide, fragment) {
+    cancelPending();
     var list = slides();
     if (slide < 1 || slide > list.length) return;
-    var target = fragment === 'last' ? fragmentsOf(list[slide - 1]) : fragment;
-    var apply = function () { if (target > 0) stepToFragment(target); };
+    var count = fragmentsOf(list[slide - 1]);
+    var target = fragment === 'last' ? count : Math.max(0, Math.min(fragment, count));
     var hash = '#' + slide;
-    if (location.hash === hash) { apply(); return; }
-    // bespoke handles the hash change asynchronously: step once it has landed
-    var done = false;
-    var run = function () { if (done) return; done = true; window.removeEventListener('hashchange', run); apply(); };
-    window.addEventListener('hashchange', run);
-    setTimeout(run, 100);
-    location.hash = hash;
+    var timer = 0;
+    var started = Date.now();
+    var cancel = function () {
+      clearTimeout(timer);
+      window.removeEventListener('hashchange', attempt);
+      if (pending === cancel) pending = null;
+    };
+    // bespoke handles the hash change asynchronously: wait (bounded) until it
+    // is on the target slide, then step to the fragment.
+    var attempt = function () {
+      clearTimeout(timer);
+      var c = current();
+      if (c && c.slide === slide) { cancel(); if (target > 0) stepToFragment(target); return; }
+      if (Date.now() - started > 1000) { cancel(); return; }
+      timer = setTimeout(attempt, 25);
+    };
+    pending = cancel;
+    window.addEventListener('hashchange', attempt);
+    if (location.hash !== hash) location.hash = hash;
+    attempt();
   }
 
   function init() {
@@ -97,6 +114,7 @@
     if (d.type === 'go' && Number.isInteger(d.slide)) {
       go(d.slide, d.fragment === 'last' ? 'last' : Math.max(0, Number(d.fragment) | 0));
     } else if (d.type === 'step') {
+      cancelPending();
       key(d.dir === -1 ? 'ArrowLeft' : 'ArrowRight');
     } else if (d.type === 'pause') {
       document.querySelectorAll('video, audio').forEach(function (m) { m.pause(); });

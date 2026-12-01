@@ -99,4 +99,49 @@ describe('deck helper', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(posted.at(-1)).toEqual({ tag: 'inkslide-deck', type: 'at', slide: 2, fragment: 1 });
   });
+
+  it('at messages pass parseDeckMessage', async () => {
+    load(FIXTURE_BODY);
+    document.querySelectorAll('svg[data-marpit-svg]')[1]!.classList.add('bespoke-marp-active');
+    await new Promise((r) => setTimeout(r, 0));
+    expect(parseDeckMessage(posted.at(-1))).toEqual({ tag: 'inkslide-deck', type: 'at', slide: 2, fragment: 0 });
+  });
+
+  it('two quick go calls: only the last one steps', async () => {
+    load(FIXTURE_BODY);
+    const svgs = document.querySelectorAll('svg[data-marpit-svg]');
+    const keys: string[] = [];
+    document.addEventListener('keydown', (e) => keys.push(e.key));
+    send({ tag: 'inkslide-deck', type: 'go', slide: 2, fragment: 2 });
+    send({ tag: 'inkslide-deck', type: 'go', slide: 3, fragment: 0 });
+    svgs[1]!.classList.add('bespoke-marp-active'); // late arrival of the first go
+    await new Promise((r) => setTimeout(r, 60));
+    expect(keys).toEqual([]);
+    expect(location.hash).toBe('#3');
+  });
+
+  it('go waits for the slide to be active before stepping', async () => {
+    load(FIXTURE_BODY);
+    const svgs = document.querySelectorAll('svg[data-marpit-svg]');
+    const keys: string[] = [];
+    document.addEventListener('keydown', (e) => keys.push(e.key));
+    send({ tag: 'inkslide-deck', type: 'go', slide: 2, fragment: 2 });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(keys).toEqual([]);
+    svgs[1]!.classList.add('bespoke-marp-active');
+    await new Promise((r) => setTimeout(r, 60));
+    expect(keys).toEqual(['ArrowRight', 'ArrowRight']);
+  });
+
+  it('clamps the fragment to the slide count', async () => {
+    load(FIXTURE_BODY);
+    const svgs = document.querySelectorAll('svg[data-marpit-svg]');
+    svgs[1]!.classList.add('bespoke-marp-active');
+    location.hash = '#2';
+    const keys: string[] = [];
+    document.addEventListener('keydown', (e) => keys.push(e.key));
+    send({ tag: 'inkslide-deck', type: 'go', slide: 2, fragment: 99 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(keys).toEqual(['ArrowRight', 'ArrowRight', 'ArrowRight']);
+  });
 });
