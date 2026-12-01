@@ -29,5 +29,12 @@ test('bespoke runs in an opaque sandboxed frame', async ({ page }) => {
   await frame.locator('body').evaluate(() => { location.hash = '#3'; });
   await expect(frame.locator('svg[data-marpit-svg]').nth(2)).toHaveClass(/bespoke-marp-active/);
   await expect(active).toHaveCount(1);
+  // The premise: the frame is opaque-origin and the deck CSP is enforced.
+  const storage = await frame.locator('body').evaluate(() => {
+    try { localStorage.length; return 'ok'; } catch (e) { return (e as Error).name; }
+  });
+  expect(storage).toBe('SecurityError');
+  const fetched = await frame.locator('body').evaluate(() => fetch('/').then(() => 'resolved', () => 'rejected'));
+  expect(fetched).toBe('rejected');
   expect(errors).toEqual([]);
 });
