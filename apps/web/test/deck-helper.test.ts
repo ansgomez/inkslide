@@ -133,6 +133,67 @@ describe('deck helper', () => {
     expect(keys).toEqual(['ArrowRight', 'ArrowRight']);
   });
 
+  it('a step during a pending go moves its target fragment', async () => {
+    load(FIXTURE_BODY);
+    const svgs = document.querySelectorAll('svg[data-marpit-svg]');
+    const keys: string[] = [];
+    document.addEventListener('keydown', (e) => keys.push(e.key));
+    send({ tag: 'inkslide-deck', type: 'go', slide: 2, fragment: 0 });
+    send({ tag: 'inkslide-deck', type: 'step', dir: 1 });
+    send({ tag: 'inkslide-deck', type: 'step', dir: 1 });
+    send({ tag: 'inkslide-deck', type: 'step', dir: -1 });
+    send({ tag: 'inkslide-deck', type: 'step', dir: 1 });
+    expect(keys).toEqual([]); // not on the old slide
+    svgs[1]!.classList.add('bespoke-marp-active');
+    await new Promise((r) => setTimeout(r, 60));
+    expect(keys).toEqual(['ArrowRight', 'ArrowRight']);
+    expect(location.hash).toBe('#2');
+  });
+
+  it('one hash at a time: a go back waits until the slide asked for before is shown', async () => {
+    load(FIXTURE_BODY);
+    const svgs = document.querySelectorAll('svg[data-marpit-svg]');
+    const show = (i: number) => svgs.forEach((svg, k) => svg.classList.toggle('bespoke-marp-active', k === i));
+    show(1);
+    location.hash = '#2';
+    await new Promise((r) => setTimeout(r, 10));
+    const keys: string[] = [];
+    document.addEventListener('keydown', (e) => keys.push(e.key));
+    // Slide 3 asked for, then slide 2 again before the deck left slide 2.
+    send({ tag: 'inkslide-deck', type: 'go', slide: 3, fragment: 0 });
+    send({ tag: 'inkslide-deck', type: 'go', slide: 2, fragment: 'last' });
+    await new Promise((r) => setTimeout(r, 60));
+    expect(keys).toEqual([]); // slide 2 is shown, but the deck is still to go to slide 3
+    expect(location.hash).toBe('#3');
+    show(2); // the deck shows slide 3
+    await new Promise((r) => setTimeout(r, 60));
+    expect(location.hash).toBe('#2');
+    expect(keys).toEqual([]);
+    show(1); // and slide 2 again
+    await new Promise((r) => setTimeout(r, 60));
+    expect(keys).toEqual(['ArrowRight', 'ArrowRight', 'ArrowRight']);
+  });
+
+  it('asks again for a slide bespoke dropped (hash already right)', async () => {
+    load(FIXTURE_BODY);
+    const svgs = document.querySelectorAll('svg[data-marpit-svg]');
+    const show = (i: number) => svgs.forEach((svg, k) => svg.classList.toggle('bespoke-marp-active', k === i));
+    show(2); // slide 3 shown, although the hash says slide 2 (a navigation dropped in a transition)
+    location.hash = '#2';
+    await new Promise((r) => setTimeout(r, 10));
+    let changes = 0;
+    window.addEventListener('hashchange', () => changes++);
+    const keys: string[] = [];
+    document.addEventListener('keydown', (e) => keys.push(e.key));
+    send({ tag: 'inkslide-deck', type: 'go', slide: 2, fragment: 1 });
+    await new Promise((r) => setTimeout(r, 320));
+    expect(changes).toBeGreaterThanOrEqual(2); // at once, and again after RETRY_MS
+    expect(keys).toEqual([]);
+    show(1);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(keys).toEqual(['ArrowRight']);
+  });
+
   it('clamps the fragment to the slide count', async () => {
     load(FIXTURE_BODY);
     const svgs = document.querySelectorAll('svg[data-marpit-svg]');

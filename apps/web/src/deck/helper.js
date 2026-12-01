@@ -36,36 +36,61 @@
     for (var n = Math.abs(diff); n > 0; n--) key(diff > 0 ? 'ArrowRight' : 'ArrowLeft');
   }
 
-  var pending = null;
-  function cancelPending() { if (pending) { pending(); pending = null; } }
+  // The go in progress: { slide, count, target, started, inflight, sent, timer, root }.
+  // bespoke shows the slide of a hash change asynchronously (after a view
+  // transition) and may drop one that comes during a transition. So one hash
+  // is in flight at a time: `inflight` is the slide whose hash was set (`sent`);
+  // a go that comes meanwhile retargets, and its hash is set once the slide in
+  // flight is shown or after RETRY_MS. A slide that does not come is asked for
+  // again every RETRY_MS (the hash set again, or a hashchange if it is right);
+  // the go gives up GIVE_UP_MS after it came. A step during a go moves its
+  // target fragment instead of keying the slide being left.
+  var nav = null;
+  var RETRY_MS = 250;
+  var GIVE_UP_MS = 2000;
 
   function go(slide, fragment) {
-    cancelPending();
     var list = slides();
     if (slide < 1 || slide > list.length) return;
     var count = fragmentsOf(list[slide - 1]);
     var target = fragment === 'last' ? count : Math.max(0, Math.min(fragment, count));
+    if (!nav) nav = { inflight: 0, sent: 0, timer: 0, root: list[0] };
+    nav.slide = slide;
+    nav.count = count;
+    nav.target = target;
+    nav.started = Date.now();
+    tick();
+  }
+
+  /** Ask bespoke for slide `slide`: set its hash, or announce the hash again if it is set. */
+  function request(slide, now) {
+    nav.inflight = slide;
+    nav.sent = now;
     var hash = '#' + slide;
-    var timer = 0;
-    var started = Date.now();
-    var cancel = function () {
-      clearTimeout(timer);
-      window.removeEventListener('hashchange', attempt);
-      if (pending === cancel) pending = null;
-    };
-    // bespoke handles the hash change asynchronously: wait (bounded) until it
-    // is on the target slide, then step to the fragment.
-    var attempt = function () {
-      clearTimeout(timer);
-      var c = current();
-      if (c && c.slide === slide) { cancel(); if (target > 0) stepToFragment(target); return; }
-      if (Date.now() - started > 1000) { cancel(); return; }
-      timer = setTimeout(attempt, 25);
-    };
-    pending = cancel;
-    window.addEventListener('hashchange', attempt);
     if (location.hash !== hash) location.hash = hash;
-    attempt();
+    else window.dispatchEvent(new HashChangeEvent('hashchange'));
+  }
+
+  function tick() {
+    if (!nav) return;
+    clearTimeout(nav.timer);
+    if (!nav.root.isConnected) { nav = null; return; } // the slides are gone
+    var c = current();
+    var now = Date.now();
+    if (now - nav.started > GIVE_UP_MS) { nav = null; return; }
+    if (nav.inflight && c && c.slide === nav.inflight) nav.inflight = 0;
+    if (!nav.inflight) {
+      if (c && c.slide === nav.slide && location.hash === '#' + nav.slide) {
+        var target = nav.target;
+        nav = null;
+        stepToFragment(target);
+        return;
+      }
+      request(nav.slide, now);
+    } else if (now - nav.sent >= RETRY_MS) {
+      request(nav.slide, now);
+    }
+    nav.timer = setTimeout(tick, 25);
   }
 
   function init() {
@@ -114,8 +139,9 @@
     if (d.type === 'go' && Number.isInteger(d.slide)) {
       go(d.slide, d.fragment === 'last' ? 'last' : Math.max(0, Number(d.fragment) | 0));
     } else if (d.type === 'step') {
-      cancelPending();
-      key(d.dir === -1 ? 'ArrowLeft' : 'ArrowRight');
+      var dir = d.dir === -1 ? -1 : 1;
+      if (nav) nav.target = Math.max(0, Math.min(nav.count, nav.target + dir));
+      else key(dir === -1 ? 'ArrowLeft' : 'ArrowRight');
     } else if (d.type === 'pause') {
       document.querySelectorAll('video, audio').forEach(function (m) { m.pause(); });
     }
