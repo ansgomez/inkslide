@@ -118,4 +118,48 @@ describe('openDeckSource', () => {
     send(w, { tag: DECK_TAG, type: 'at', slide: 2, fragment: 0 });
     expect(fn).not.toHaveBeenCalled();
   });
+
+  it('isolates a throwing onAt listener', async () => {
+    const p = openDeckSource(document.body, 'about:blank');
+    const w = frameOf(document.body).contentWindow;
+    send(w, READY);
+    const src = await p;
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const second = vi.fn();
+    src.onAt(() => { throw new Error('boom'); });
+    src.onAt(second);
+    expect(() => send(w, { tag: DECK_TAG, type: 'at', slide: 2, fragment: 0 })).not.toThrow();
+    expect(second).toHaveBeenCalledWith({ slide: 2, fragment: 0 });
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
+    src.destroy();
+  });
+
+  it('abort while pending rejects with cancelled, removes frame, clears timer', async () => {
+    vi.useFakeTimers();
+    const ac = new AbortController();
+    const p = openDeckSource(document.body, 'about:blank', 50, ac.signal);
+    const assertion = expect(p).rejects.toThrow(/cancelled/);
+    ac.abort();
+    await assertion;
+    expect(document.querySelector('iframe')).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('already-aborted signal rejects without mounting', async () => {
+    const ac = new AbortController();
+    ac.abort();
+    await expect(openDeckSource(document.body, 'about:blank', 50, ac.signal)).rejects.toThrow(/cancelled/);
+    expect(document.querySelector('iframe')).toBeNull();
+  });
+
+  it('destroy clears the timer and is idempotent', async () => {
+    vi.useFakeTimers();
+    const p = openDeckSource(document.body, 'about:blank', 50);
+    send(frameOf(document.body).contentWindow, READY);
+    const src = await p;
+    expect(vi.getTimerCount()).toBe(0);
+    src.destroy();
+    expect(() => src.destroy()).not.toThrow();
+  });
 });

@@ -21,8 +21,14 @@ export function deckTurn(fragments: number, at: number, dir: 1 | -1): 'fragment'
 }
 
 /** Mount a frame for `url` in `parent`; resolve on `ready` from that frame; reject after readyMs, frame removed. */
-export function openDeckSource(parent: HTMLElement, url: string, readyMs = DECK_READY_MS): Promise<DeckSource> {
+export function openDeckSource(
+  parent: HTMLElement,
+  url: string,
+  readyMs = DECK_READY_MS,
+  signal?: AbortSignal,
+): Promise<DeckSource> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error('Opening the deck was cancelled.'));
     const frame = document.createElement('iframe');
     frame.className = 'ink-deck';
     frame.setAttribute('sandbox', 'allow-scripts');
@@ -43,13 +49,25 @@ export function openDeckSource(parent: HTMLElement, url: string, readyMs = DECK_
       } else if (info) {
         if (m.slide > info.slides || m.fragment > (info.fragments[m.slide - 1] ?? 0)) return;
         at = { slide: m.slide, fragment: m.fragment };
-        for (const fn of [...listeners]) fn(at);
+        for (const fn of [...listeners]) {
+          try { fn(at); } catch (err) { console.error('deck onAt listener failed', err); }
+        }
       }
     };
+    let destroyed = false;
     const destroy = () => {
+      if (destroyed) return;
+      destroyed = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       window.removeEventListener('message', onMessage);
       listeners.clear();
       frame.remove();
+    };
+    const onAbort = () => {
+      const pending = !info;
+      destroy();
+      if (pending) reject(new Error('Opening the deck was cancelled.'));
     };
     const source: DeckSource = {
       frame,
@@ -66,6 +84,7 @@ export function openDeckSource(parent: HTMLElement, url: string, readyMs = DECK_
       reject(new Error('The deck did not start. It may be broken or not an Inkslide-compatible Marp HTML deck.'));
     }, readyMs);
 
+    signal?.addEventListener('abort', onAbort);
     window.addEventListener('message', onMessage);
     frame.src = url;
     parent.appendChild(frame);
