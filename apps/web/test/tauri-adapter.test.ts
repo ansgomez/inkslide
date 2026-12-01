@@ -44,6 +44,7 @@ function fakeBackend() {
   const forms: string[] = [];
   /** Bytes of each deck set_deck received. */
   const decks: Uint8Array[] = [];
+  const badToken = { on: false };
   const calls: { cmd: string; args: Record<string, unknown> }[] = [];
   const replies = new Map<string, Reply>();
   /** Commands that fail, with Tauri's plain message. */
@@ -110,6 +111,7 @@ function fakeBackend() {
       case 'set_deck': {
         const { bytes } = payload(args, headers);
         decks.push(bytes);
+        if (badToken.on) return '../x';
         return '0123456789abcdef0123456789abcdef';
       }
       case 'save_pdf': {
@@ -135,7 +137,7 @@ function fakeBackend() {
     return data && new TextDecoder().decode(data);
   };
   return {
-    files, calls, replies, failing, share, save, picker, numberArrays, forms, decks, text, commands: () => calls.map(c => c.cmd),
+    files, calls, replies, failing, share, save, picker, numberArrays, forms, decks, badToken, text, commands: () => calls.map(c => c.cmd),
   };
 }
 
@@ -301,6 +303,19 @@ describe('openDeck', () => {
     expect(deck!.url).toBe(`http://deck.localhost/${TOKEN}/index.html`);
     expect(backend.forms).toEqual(['base64']);
     expect(backend.decks).toEqual([html]);
+  });
+
+  it('rejects a token that is not 32 hex characters', async () => {
+    pickDeck();
+    backend.badToken.on = true;
+    await expect(createTauriAdapter('ios').openDeck!()).rejects.toThrow('invalid deck token');
+  });
+
+  it('rejects a deck over 128 MB before set_deck', async () => {
+    backend.files.set('file:///Inbox/big.html', new Uint8Array(128 * 2 ** 20 + 1));
+    backend.picker.next = 'file:///Inbox/big.html';
+    await expect(createTauriAdapter('ios').openDeck!()).rejects.toThrow(/too large/);
+    expect(backend.commands()).toEqual(['pick_file', 'read_picked']);
   });
 
   it('has the sha256 of the bytes and no bytes of its own', async () => {
