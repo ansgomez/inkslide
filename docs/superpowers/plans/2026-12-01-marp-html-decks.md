@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Frame: `<iframe sandbox="allow-scripts">`, never `allow-same-origin`, no `allow` attribute.
-- Deck response CSP, exactly: `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'`.
+- Deck response CSP, exactly: `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts`.
 - Deck URL: `deck://localhost/<token>/index.html` (iOS, macOS, Linux), `http://deck.localhost/<token>/index.html` (Android, Windows). Page CSP (Tauri build only) adds `frame-src deck: http://deck.localhost`.
 - Deck size limit 128 MB (`MAX_DECK_BYTES = 128 << 20`); picker filter `("Marp deck", ["html", "htm"])`.
 - No capability file may mention `deck`; the frame gets no commands.

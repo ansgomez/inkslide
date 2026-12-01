@@ -32,7 +32,8 @@
 //! only, the deck's CSP has `connect-src 'none'` (no `ipc:` requests), and no
 //! capability names the deck's origin. Tauri counts a URL on a scheme the app
 //! registered as a local origin, so the sandbox is what keeps the deck from
-//! being one: the page must never frame it without.
+//! being one: the page frames it sandboxed, and the deck's CSP sandboxes the
+//! document again (`sandbox allow-scripts`) wherever it is loaded.
 //!
 //! The dialog, fs and sharekit plugins are still used from Rust (`DialogExt`,
 //! `FsExt`: content URIs on Android, security-scoped URLs on iOS; `ShareExt`).
@@ -494,9 +495,12 @@ const HELPER: &str = include_str!("../../../web/src/deck/helper.js");
 /// The CSP of a served deck: its own inline scripts and styles, images, media and fonts as
 /// `data:` or `blob:` only; nothing from the network (fonts from the web fall back to local
 /// ones), no requests at all (`connect-src 'none'`: no `ipc:`), no frames, forms or `<base>`.
+/// `sandbox allow-scripts` keeps the document sandboxed with an opaque origin even where the
+/// frame's own `sandbox` attribute is missing or it is loaded on its own (a URL on the `deck`
+/// scheme otherwise counts as a local origin for Tauri's IPC).
 const DECK_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; \
                         img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; \
-                        frame-src 'none'; form-action 'none'; base-uri 'none'";
+                        frame-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts";
 
 /// The current deck: its token (32 hex characters, the path the scheme serves it under) and HTML.
 #[derive(Debug)]
@@ -1011,7 +1015,7 @@ mod tests {
         };
         let csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; \
                    img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; \
-                   frame-src 'none'; form-action 'none'; base-uri 'none'";
+                   frame-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts";
         let ok = deck_response(Some(&deck), "GET", &format!("/{}/index.html", deck.token));
         assert_eq!(header(&ok, "Content-Type").as_deref(), Some("text/html; charset=utf-8"));
         assert_eq!(header(&ok, "Content-Security-Policy").as_deref(), Some(csp));

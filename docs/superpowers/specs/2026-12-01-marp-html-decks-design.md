@@ -85,7 +85,7 @@ asynchronous URI scheme protocol `deck` (`deck://localhost/…` on iOS and macOS
   `Content-Type: text/html; charset=utf-8` and a CSP
   `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:;
   img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none';
-  frame-src 'none'; form-action 'none'; base-uri 'none'`.
+  frame-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts`.
   Any other path, token or method is 404. Fonts or images from the web (e.g. Google Fonts in
   MarpX themes) do not load; the deck falls back to local fonts. *(Accepted: offline and no
   network from untrusted content.)*
