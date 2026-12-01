@@ -63,10 +63,14 @@ function pdfjsAssets(): Plugin {
  * open same-site PDFs only (platform/web.ts). The Tauri build (`--mode tauri`,
  * apps/mobile) adds ipc: and http://ipc.localhost, Tauri's IPC, which the
  * shell's own CSP cannot widen (both policies apply); the browser and
- * Electron builds leave them out.
+ * Electron builds leave them out. It also adds frame-src for the Marp deck
+ * frame, which the shell serves on its `deck:` scheme (`deck://localhost/` on
+ * iOS and macOS, `http://deck.localhost/` on Android and Windows) with a CSP of
+ * its own; the other builds frame nothing (default-src 'self').
  * The service worker (sw.js) and the manifest are same-origin ('self').
  */
 const TAURI_IPC = 'ipc: http://ipc.localhost';
+const TAURI_FRAMES = 'deck: http://deck.localhost';
 const CSP = [
   "default-src 'self'",
   "script-src 'self' 'wasm-unsafe-eval'",
@@ -80,9 +84,11 @@ const CSP = [
   "manifest-src 'self'",
 ].join('; ');
 
-/** The page CSP; `tauri` adds Tauri's IPC sources to connect-src. */
+/** The page CSP; `tauri` adds Tauri's IPC sources to connect-src and the deck scheme as frame-src. */
 export function pageCsp(tauri: boolean): string {
-  return tauri ? CSP.replace("connect-src 'self' blob: data:", `connect-src 'self' blob: data: ${TAURI_IPC}`) : CSP;
+  return tauri
+    ? `${CSP.replace("connect-src 'self' blob: data:", `connect-src 'self' blob: data: ${TAURI_IPC}`)}; frame-src ${TAURI_FRAMES}`
+    : CSP;
 }
 
 function csp(tauri: boolean): Plugin {

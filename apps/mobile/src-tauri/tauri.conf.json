@@ -23,6 +23,7 @@
         "img-src": "'self' data: blob:",
         "font-src": "'self' data:",
         "connect-src": "'self' blob: data: ipc: http://ipc.localhost",
+        "frame-src": "deck: http://deck.localhost",
         "object-src": "'none'",
         "base-uri": "'self'"
       },

@@ -16,13 +16,23 @@ const viteConfig = readFileSync(join(webDir, 'vite.config.ts'), 'utf8');
 function pageCsp() {
   const list = viteConfig.match(/const CSP = \[([\s\S]*?)\]\.join/);
   const ipc = viteConfig.match(/const TAURI_IPC = '([^']+)'/);
-  assert.ok(list && ipc, 'CSP list or TAURI_IPC not found in vite.config.ts');
-  const csp = Object.fromEntries([...list[1].matchAll(/"([^"]+)"/g)].map(([, d]) => {
+  const frames = viteConfig.match(/const TAURI_FRAMES = '([^']+)'/);
+  assert.ok(list && ipc && frames, 'CSP list, TAURI_IPC or TAURI_FRAMES not found in vite.config.ts');
+  const csp = baseCsp(list[1]);
+  // pageCsp(true): the IPC sources in connect-src, and frame-src for the deck frame.
+  assert.match(viteConfig, /\? `\$\{CSP\.replace\(.*\$\{TAURI_IPC\}`\)\}; frame-src \$\{TAURI_FRAMES\}`/);
+  assert.equal(csp['frame-src'], undefined);
+  csp['connect-src'] += ` ${ipc[1]}`;
+  csp['frame-src'] = frames[1];
+  return csp;
+}
+
+/** The CSP of the browser and Electron builds, pageCsp(false): the `CSP` list as { directive: sources }. */
+function baseCsp(list = viteConfig.match(/const CSP = \[([\s\S]*?)\]\.join/)[1]) {
+  return Object.fromEntries([...list.matchAll(/"([^"]+)"/g)].map(([, d]) => {
     const [name, ...sources] = d.split(' ');
     return [name, sources.join(' ')];
   }));
-  csp['connect-src'] += ` ${ipc[1]}`;
-  return csp;
 }
 
 test('identity and frontend', () => {
@@ -52,6 +62,16 @@ test('both CSPs allow the IPC and otherwise agree', () => {
   for (const [name, sources] of Object.entries(shell)) assert.equal(sources, page[name], name);
 });
 
+test('the deck frame: only the Tauri build may frame the deck scheme (both forms)', () => {
+  const page = pageCsp();
+  const shell = conf.app.security.csp;
+  assert.equal(page['frame-src'], 'deck: http://deck.localhost');
+  assert.equal(shell['frame-src'], 'deck: http://deck.localhost');
+  // pageCsp(false), the browser and Electron builds: no frame-src (default-src 'self').
+  assert.equal(baseCsp()['frame-src'], undefined);
+  assert.doesNotMatch(viteConfig.match(/const CSP = \[([\s\S]*?)\]\.join/)[1], /deck/);
+});
+
 /** The app's own commands: build.rs (their permissions) and the handler in src/lib.rs. */
 function appCommands() {
   const build = readFileSync(join(tauriDir, 'build.rs'), 'utf8').match(/const COMMANDS: &\[&str\] = &\[([^\]]*)\]/);
@@ -63,9 +83,10 @@ function appCommands() {
 /**
  * The web view's only file access: these commands, which take a notes key or a
  * checked file name, never a free path (read_picked: only files pick_file picked;
- * share_pdf: only files write_share_file wrote).
+ * share_pdf: only files write_share_file wrote; set_deck: bytes the page hands
+ * over, kept in memory for the deck: scheme, nothing written).
  */
-const FILE_COMMANDS = ['pick_file', 'read_picked', 'read_notes', 'write_notes', 'save_pdf', 'write_share_file', 'share_pdf', 'remove_share_file'];
+const FILE_COMMANDS = ['pick_file', 'read_picked', 'read_notes', 'write_notes', 'save_pdf', 'write_share_file', 'share_pdf', 'remove_share_file', 'set_deck'];
 
 test('capabilities: least privilege', () => {
   const capDir = join(tauriDir, 'capabilities');
@@ -78,7 +99,7 @@ test('capabilities: least privilege', () => {
       // a scope check), no open or save dialog command (they add the chosen file to the fs scope),
       // no sharekit command (it shares any file URL), no shell or http: files only through the
       // app's commands.
-      assert.ok(/^(core:default|dialog:allow-message|allow-(pick-file|read-picked|read-notes|write-notes|save-pdf|write-share-file|share-pdf|remove-share-file))$/.test(id), `${cap.identifier}: ${id}`);
+      assert.ok(/^(core:default|dialog:allow-message|allow-(pick-file|read-picked|read-notes|write-notes|save-pdf|write-share-file|share-pdf|remove-share-file|set-deck))$/.test(id), `${cap.identifier}: ${id}`);
       assert.ok(!/^fs:/.test(id), `${cap.identifier}: ${id}: no fs plugin permission`);
       assert.ok(!/^sharekit:/.test(id), `${cap.identifier}: ${id}: no sharekit permission (share_pdf shares)`);
       assert.ok(!/^dialog:(allow-(open|save)|default)$/.test(id), `${cap.identifier}: ${id}`);
@@ -94,7 +115,12 @@ test('capabilities: least privilege', () => {
     assert.deepEqual(ids(byId[id]).sort(), ['allow-remove-share-file', 'allow-share-pdf', 'allow-write-share-file'], id);
   }
   assert.deepEqual(ids(byId.default).filter(i => /^allow-/.test(i)).sort(),
-    ['allow-pick-file', 'allow-read-notes', 'allow-read-picked', 'allow-save-pdf', 'allow-write-notes']);
+    ['allow-pick-file', 'allow-read-notes', 'allow-read-picked', 'allow-save-pdf', 'allow-set-deck', 'allow-write-notes']);
+  // The deck frame gets no commands: no capability names its origin or any remote URL.
+  for (const cap of caps) {
+    assert.equal(cap.remote, undefined, cap.identifier);
+    assert.doesNotMatch(JSON.stringify(cap).replace(/allow-set-deck|set_deck/g, ''), /deck/i, cap.identifier);
+  }
 });
 
 test('app commands: each has a permission (build.rs) and a handler', () => {

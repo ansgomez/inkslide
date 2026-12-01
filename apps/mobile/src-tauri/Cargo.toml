@@ -25,6 +25,8 @@ tauri-plugin-sharekit = "0.3.1"
 # File bytes from Android, where the IPC has no raw bodies (already in the tree through Tauri).
 base64 = "0.23"
 serde_json = "1"
+# The deck: scheme's random token (already in the tree through Tauri, the same version).
+getrandom = "0.4"
 
 [features]
 # Only for apps/mobile/test/smoke.mjs: INKSLIDE_SMOKE_PICK hands one file to read_picked as if picked.
