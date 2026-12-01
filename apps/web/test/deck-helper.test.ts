@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseDeckMessage } from '../src/deck/messages';
+import { DECK_GO_MS } from '../src/deck/source';
 
 const read = (p: string) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), 'utf8');
 const HELPER = read('../src/deck/helper.js');
@@ -192,6 +193,12 @@ describe('deck helper', () => {
     show(1);
     await new Promise((r) => setTimeout(r, 60));
     expect(keys).toEqual(['ArrowRight']);
+  });
+
+  it('gives up on a go before the host stops waiting for it (DECK_GO_MS)', () => {
+    const giveUp = Number(/var GIVE_UP_MS = (\d+);/.exec(HELPER)![1]);
+    expect(giveUp).toBeGreaterThan(0);
+    expect(DECK_GO_MS).toBeGreaterThan(giveUp);
   });
 
   it('clamps the fragment to the slide count', async () => {

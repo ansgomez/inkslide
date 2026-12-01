@@ -18,17 +18,24 @@ const withHelper = (html: string): string => {
   return `${html.slice(0, at)}<script>${helper}</script>${html.slice(at)}`;
 };
 const deckHtml = withHelper(read('fixtures', 'deck.html'));
+/** The deck with a helper that ignores go (a slide bespoke never reaches). */
+const stuckHtml = withHelper(read('fixtures', 'deck.html')).replace('function go(slide, fragment) {', 'function go(slide, fragment) { return;');
 const notMarpHtml = withHelper(read('fixtures', 'not-marp.html'));
 const DECK_PDF = join(here, 'fixtures', 'deck.pdf');
 
 const SHA = 'a'.repeat(64);
 const DECK_URL = '/__deck/t1/index.html';
 const NOT_MARP_URL = '/__deck/t2/index.html';
+const STUCK_URL = '/__deck/t3/index.html';
 /** The fixture deck's <title>, which the helper reports as the deck title. */
 const TITLE = 'Slide 1';
 
-/** Benign page errors (view transitions skipped, sandbox permission checks). */
-const BENIGN = /Transition was skipped|Skipping view transition|Permission policy '(Fullscreen|ScreenWakeLock)'/;
+/**
+ * Benign page errors from the deck's own bespoke: a view transition skipped or superseded
+ * (WebKit: "Old view transition aborted by new view transition" on fast steps), and the
+ * sandbox refusing Fullscreen / ScreenWakeLock.
+ */
+const BENIGN = /Transition was skipped|Skipping view transition|Old view transition aborted by new view transition|Permission policy '(Fullscreen|ScreenWakeLock)'/;
 
 const stroke = (id: string) => ({ id, tool: 'pen', color: '#000000', size: 3, points: [[100, 100, 0.5], [300, 200, 0.5]] });
 /** Marp Notes (v1) for a deck of `slides` slides with one stroke on each listed slide. */
@@ -50,9 +57,13 @@ interface Stub {
   deck: { url: string; name: string };
 }
 
+/** Page errors of the test (BENIGN filtered), checked after each test. */
+let errors: string[] = [];
+test.afterEach(() => { expect(errors).toEqual([]); });
+
 /** Install the stand-in bridge, load the app and serve the decks. */
 async function setup(page: Page, init: Init = { notes: {} }): Promise<string[]> {
-  const errors: string[] = [];
+  errors = [];
   page.on('pageerror', e => { if (!BENIGN.test(e.message)) errors.push(e.message); });
   await page.addInitScript(([init, sha, url]) => {
     const st: Stub = { notes: { ...init.notes }, deck: { url, name: 'deck.html' } };
@@ -94,6 +105,7 @@ async function setup(page: Page, init: Init = { notes: {} }): Promise<string[]> 
   await page.goto('/');
   await serveDeck(page, deckHtml, DECK_URL);
   await serveDeck(page, notMarpHtml, NOT_MARP_URL);
+  await serveDeck(page, stuckHtml, STUCK_URL);
   return errors;
 }
 
@@ -110,13 +122,38 @@ const savedNotes = (page: Page) =>
 const save = (page: Page) => page.evaluate(() => (window as unknown as { inkslideViewer: { save(): Promise<void> } }).inkslideViewer.save());
 
 test('opens a deck', async ({ page }) => {
-  const errors = await setup(page);
+  await setup(page);
   await openDeck(page);
   await expectCounter(page, '1 / 4');
   await expect(page.locator('iframe.ink-deck[sandbox="allow-scripts"]')).toHaveCount(1);
   await expect(page.locator('.ink-page svg.ann-page')).toHaveCount(1);
   await expect(frame(page).locator('svg[data-marpit-svg]').first()).toHaveClass(/bespoke-marp-active/);
-  expect(errors).toEqual([]);
+});
+
+test('a slide the deck never reaches: the viewer follows the deck', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(url => { (window as unknown as { stub: Stub }).stub.deck.url = url; }, STUCK_URL);
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  await page.keyboard.press('ArrowRight');
+  await expectCounter(page, '2 / 4 · 0/3');
+  // The frame stays on slide 1; once the go's time is up the viewer shows slide 1 again,
+  // so ink goes where the frame is.
+  await expect.poll(() => page.locator('.ink-page').getAttribute('data-page-id'), { timeout: 6000 }).toBe('s1');
+  await expectCounter(page, '1 / 4');
+  await expect(frame(page).locator('svg[data-marpit-svg]').first()).toHaveClass(/bespoke-marp-active/);
+});
+
+test('a PDF that fails while another open waits still says so', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(() => {
+    const v = (window as unknown as { inkslideViewer: { open(f: unknown): Promise<void> } }).inkslideViewer;
+    const bad = (name: string) => ({ path: null, name, bytes: new Uint8Array([1, 2, 3]) });
+    void v.open(bad('bad1.pdf'));
+    void v.open(bad('bad2.pdf')); // queued while the first opens
+  });
+  await expect(page.locator('.ann-banner-error', { hasText: 'Could not open bad1.pdf' })).toBeVisible();
+  await expect(page.locator('.ann-banner-error', { hasText: 'Could not open bad2.pdf' })).toBeVisible();
 });
 
 test('writes on a slide and saves', async ({ page }) => {

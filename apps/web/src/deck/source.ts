@@ -1,6 +1,11 @@
 import { DECK_TAG, parseDeckMessage, type HostToDeck } from './messages';
 
 export const DECK_READY_MS = 10_000;
+/**
+ * How long the host waits for the deck to reach a go before it takes the deck's own
+ * report as the truth: longer than helper.js GIVE_UP_MS (2 s, checked by a test).
+ */
+export const DECK_GO_MS = 2500;
 
 export interface DeckInfo { slides: number; size: [number, number]; title: string; fragments: number[] }
 export interface DeckAt { slide: number; fragment: number }

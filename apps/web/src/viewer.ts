@@ -39,7 +39,7 @@ import type { ToolRenderer } from '@inkslide/annotate/tools';
 import { dockItems, ICONS, isTyping, registerGroup, type ToolbarHost, type ToolbarItem } from '@inkslide/annotate/toolbar';
 import { banner } from './banner';
 import { pageCounter, slideIdOf, slideNumber, sourceStep } from './counter';
-import { DECK_READY_MS, deckTurn, openDeckSource, type DeckAt, type DeckSource } from './deck/source';
+import { DECK_GO_MS, DECK_READY_MS, deckTurn, openDeckSource, type DeckAt, type DeckSource } from './deck/source';
 import { storedItem, storeItem } from './dom';
 import { buildAnnotatedPdf } from './export';
 import {
@@ -77,8 +77,6 @@ ICONS.fitWidth = '<path d="M7 3h10v18H7z"/><path d="M3 12h6M21 12h-6M5 10l-2 2 2
 
 /** Wait before reading saved notes that could not be read or loaded once more (a sync client may hold them). */
 export const NOTES_RETRY_MS = 1000;
-/** After a deck `go`, its reports of another slide are older than the go for at most this long (helper.js gives up after 1 s). */
-const DECK_GO_MS = 1500;
 
 declare global {
   interface Window {
@@ -130,6 +128,8 @@ interface Session extends Background {
    * getting there (reports until then are older, and ignored) or the time is up.
    */
   deckGo: { slide: number; fragment: number; until: number } | null;
+  /** Deck: reconciles with the deck when the last go's time is up (reconcileDeck). */
+  deckTimer: ReturnType<typeof setTimeout> | 0;
   unbind: () => void;
 }
 
@@ -576,6 +576,9 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
         s.deck.go(n, how === 'back' ? 'last' : 0);
         s.deckAt = { slide: n, fragment: how === 'back' ? of : 0 };
         s.deckGo = { ...s.deckAt, until: Date.now() + DECK_GO_MS };
+        const ses = s;
+        clearTimeout(ses.deckTimer);
+        ses.deckTimer = setTimeout(() => reconcileDeck(ses), DECK_GO_MS + 50);
       }
     }
     if (turned) {
@@ -761,9 +764,26 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
 
   // ── Open / close ─────────────────────────────────────────────
 
+  /**
+   * The last go's time is up: if the deck has not reached it (bespoke never got there, or the
+   * deck went elsewhere itself meanwhile, whose report was dropped as stale), the deck's own
+   * position wins, so the ink goes to the slide the frame shows.
+   */
+  function reconcileDeck(ses: Session): void {
+    ses.deckTimer = 0;
+    if (s !== ses || !ses.deck || !ses.deckGo) return;
+    ses.deckGo = null;
+    const at = ses.deck.at;
+    ses.deckAt = at;
+    const n = slideOf(ses.current);
+    if (n !== null && n !== at.slide) show(slideIdOf(ses.doc, at.slide), 'deck');
+    ses.app.refresh();
+  }
+
   function closeSession(): void {
     if (!s) return;
     const old = s;
+    clearTimeout(old.deckTimer);
     s = null;
     old.unbind();
     old.overview.destroy();
@@ -840,14 +860,15 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
     let bg: Background | null = null;
     try {
       if (!(await saveOpen())) return;
-      const cancel = new AbortController();
-      if (queued) cancel.abort(); // asked for during the save: no deck to start
+      // Only a deck start is cancelled by a newer request (a PDF opens as before).
+      const cancel = isDeckFile(file) ? new AbortController() : null;
+      if (cancel && queued) cancel.abort(); // asked for during the save: no deck to start
       starting = cancel;
       let prepared: Prepared;
       try {
-        prepared = await prepare(file, cancel.signal);
+        prepared = await prepare(file, (cancel ?? new AbortController()).signal);
       } catch (e) {
-        if (cancel.signal.aborted) return; // a newer request replaces this one
+        if (cancel?.signal.aborted) return; // a newer request replaces this one
         throw e;
       } finally {
         starting = null;
@@ -953,7 +974,7 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
     app.sync = mirror;
     const ses: Session = {
       file, sha256, pdf, deck, doc, app, current: slideIdOf(doc, 1), defaultPaper: storedPaper(), hasBackup: false, revision: 0,
-      deckAt: deck ? deck.at : { slide: 1, fragment: 0 }, deckGo: null,
+      deckAt: deck ? deck.at : { slide: 1, fragment: 0 }, deckGo: null, deckTimer: 0,
       overview: null as unknown as Overview, pages: null as unknown as ViewerPages, unbind: () => {},
     };
     s = ses;
@@ -1016,7 +1037,7 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
     stage.hidden = false;
     document.body.classList.add('has-doc');
     app.toggle(true); // a PDF opens ready to write on; A switches to plain viewing
-    mirror?.opened(file, doc);
+    if (pdf) mirror?.opened(file, doc); // presenter mode shows PDFs only
     show(slideIdOf(doc, 1));
   }
 
