@@ -78,6 +78,9 @@ ICONS.fitWidth = '<path d="M7 3h10v18H7z"/><path d="M3 12h6M21 12h-6M5 10l-2 2 2
 /** Wait before reading saved notes that could not be read or loaded once more (a sync client may hold them). */
 export const NOTES_RETRY_MS = 1000;
 
+/** While a stroke is written, the deck reconcile waits this long and looks again. */
+const RECONCILE_BUSY_MS = 200;
+
 declare global {
   interface Window {
     /** Test hook: how long a deck may take to start (default DECK_READY_MS). */
@@ -576,9 +579,7 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
         s.deck.go(n, how === 'back' ? 'last' : 0);
         s.deckAt = { slide: n, fragment: how === 'back' ? of : 0 };
         s.deckGo = { ...s.deckAt, until: Date.now() + DECK_GO_MS };
-        const ses = s;
-        clearTimeout(ses.deckTimer);
-        ses.deckTimer = setTimeout(() => reconcileDeck(ses), DECK_GO_MS + 50);
+        armReconcile(s, DECK_GO_MS + 50);
       }
     }
     if (turned) {
@@ -646,7 +647,11 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
         if (fragmentStep(dir)) {
           const f = fragments()!;
           ses.deckAt = { slide: f.n, fragment: f.at + dir };
-          if (ses.deckGo) ses.deckGo = { ...ses.deckGo, ...ses.deckAt }; // the deck adds it to the go
+          if (ses.deckGo) {
+            // The deck adds it to the go, which waits on from now.
+            ses.deckGo = { ...ses.deckAt, until: Date.now() + DECK_GO_MS };
+            armReconcile(ses, DECK_GO_MS + 50);
+          }
           ses.deck!.step(dir);
           ses.app.refresh();
           return;
@@ -771,13 +776,29 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
    */
   function reconcileDeck(ses: Session): void {
     ses.deckTimer = 0;
-    if (s !== ses || !ses.deck || !ses.deckGo) return;
-    ses.deckGo = null;
+    if (s !== ses || !ses.deck) return;
+    // Never turn the page under a stroke being written: again after pen-up.
+    if (ses.app.input.busy) return armReconcile(ses, RECONCILE_BUSY_MS);
+    let changed = false;
+    if (ses.deckGo) {
+      ses.deckGo = null;
+      ses.deckAt = ses.deck.at;
+      changed = true;
+    }
     const at = ses.deck.at;
-    ses.deckAt = at;
     const n = slideOf(ses.current);
-    if (n !== null && n !== at.slide) show(slideIdOf(ses.doc, at.slide), 'deck');
-    ses.app.refresh();
+    if (n !== null && n !== at.slide) {
+      ses.deckAt = at;
+      show(slideIdOf(ses.doc, at.slide), 'deck');
+      changed = true;
+    }
+    if (changed) ses.app.refresh();
+  }
+
+  /** Run reconcileDeck for `ses` in `ms` (in place of a run already due). */
+  function armReconcile(ses: Session, ms: number): void {
+    clearTimeout(ses.deckTimer);
+    ses.deckTimer = setTimeout(() => reconcileDeck(ses), ms);
   }
 
   function closeSession(): void {
@@ -991,9 +1012,13 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
         if (!go || (at.slide === go.slide && at.fragment === go.fragment) || Date.now() > go.until) {
           ses.deckGo = null;
           ses.deckAt = at;
-          // The deck went to another slide itself (a tap on a link or button in it).
+          // The deck went to another slide itself (a tap on a link or button in it); under a
+          // stroke being written, after pen-up (reconcileDeck).
           const n = slideOf(ses.current);
-          if (n !== null && n !== at.slide) show(slideIdOf(doc, at.slide), 'deck');
+          if (n !== null && n !== at.slide) {
+            if (app.input.busy) armReconcile(ses, RECONCILE_BUSY_MS);
+            else show(slideIdOf(doc, at.slide), 'deck');
+          }
         }
         app.refresh();
       });

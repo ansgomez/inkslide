@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 import { serveDeck } from './deck-fixture';
-import { expectCounter, fileItem, openPdf, penStroke, penStrokes } from './helpers';
+import { expectCounter, fileItem, firePointers, openPdf, pageBox, penStroke, penStrokes } from './helpers';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const read = (...p: string[]): string => readFileSync(join(here, ...p), 'utf8');
@@ -142,6 +142,35 @@ test('a slide the deck never reaches: the viewer follows the deck', async ({ pag
   await expect.poll(() => page.locator('.ink-page').getAttribute('data-page-id'), { timeout: 6000 }).toBe('s1');
   await expectCounter(page, '1 / 4');
   await expect(frame(page).locator('svg[data-marpit-svg]').first()).toHaveClass(/bespoke-marp-active/);
+});
+
+test('the viewer follows the deck only after pen-up', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(url => { (window as unknown as { stub: Stub }).stub.deck.url = url; }, STUCK_URL);
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  await page.keyboard.press('ArrowRight');
+  await expectCounter(page, '2 / 4 · 0/3');
+  const box = await pageBox(page);
+  const at = (t: number) => ({ x: box.x + box.width * (0.2 + 0.4 * t), y: box.y + box.height * 0.5 });
+  const pen = { pointerType: 'pen', id: 7 } as const;
+  await firePointers(page, [
+    { ...pen, type: 'pointerover', ...at(0), buttons: 0 },
+    { ...pen, type: 'pointerdown', ...at(0), buttons: 1 },
+    { ...pen, type: 'pointermove', ...at(0.5), buttons: 1 },
+  ]);
+  // The go's time (2.5 s) passes with the pen down: the page stays.
+  await page.waitForTimeout(3200);
+  await expect(page.locator('.ink-page')).toHaveAttribute('data-page-id', 's2');
+  await firePointers(page, [
+    { ...pen, type: 'pointermove', ...at(1), buttons: 1 },
+    { ...pen, type: 'pointerup', ...at(1), buttons: 0 },
+  ]);
+  await expect(page.locator('.ink-page')).toHaveAttribute('data-page-id', 's1');
+  await expectCounter(page, '1 / 4');
+  await save(page);
+  const json = JSON.parse((await savedNotes(page))!);
+  expect(json.pages.find((p: { id: string }) => p.id === 's2').strokes).toHaveLength(1);
 });
 
 test('a PDF that fails while another open waits still says so', async ({ page }) => {
