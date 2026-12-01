@@ -1,0 +1,287 @@
+/* Marp HTML decks in the viewer: the deck runs in a sandboxed frame under the
+ * ink layer. The shell is a stand-in bridge (window.inkslide, as in
+ * backup.spec.ts) that keeps notes in memory keyed by sha256 and hands out a
+ * DeckFile whose URL the test serves with the deck CSP (deck-fixture.ts),
+ * the helper script inserted as the Tauri shell does. */
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { expect, test, type Page } from '@playwright/test';
+import { serveDeck } from './deck-fixture';
+import { expectCounter, fileItem, openPdf, penStroke, penStrokes } from './helpers';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const read = (...p: string[]): string => readFileSync(join(here, ...p), 'utf8');
+const helper = read('..', 'src', 'deck', 'helper.js');
+const withHelper = (html: string): string => {
+  const at = html.lastIndexOf('</body>');
+  return `${html.slice(0, at)}<script>${helper}</script>${html.slice(at)}`;
+};
+const deckHtml = withHelper(read('fixtures', 'deck.html'));
+const notMarpHtml = withHelper(read('fixtures', 'not-marp.html'));
+const DECK_PDF = join(here, 'fixtures', 'deck.pdf');
+
+const SHA = 'a'.repeat(64);
+const DECK_URL = '/__deck/t1/index.html';
+const NOT_MARP_URL = '/__deck/t2/index.html';
+/** The fixture deck's <title>, which the helper reports as the deck title. */
+const TITLE = 'Slide 1';
+
+/** Benign page errors (view transitions skipped, sandbox permission checks). */
+const BENIGN = /Transition was skipped|Skipping view transition|Permission policy '(Fullscreen|ScreenWakeLock)'/;
+
+const stroke = (id: string) => ({ id, tool: 'pen', color: '#000000', size: 3, points: [[100, 100, 0.5], [300, 200, 0.5]] });
+/** Marp Notes (v1) for a deck of `slides` slides with one stroke on each listed slide. */
+const marpNotes = (slides: number, on: number[]): string => JSON.stringify({
+  format: 'marp-notes', version: 1, deck: { title: TITLE, slides, size: [1280, 720] },
+  pages: on.map(n => ({ id: `s${n}`, kind: 'slide', slide: n, strokes: [stroke(`k${n}`)] })),
+});
+
+interface Init {
+  /** Saved notes by sha256. */
+  notes: Record<string, string>;
+  /** What importNotes returns. */
+  importText?: string | null;
+}
+
+interface Stub {
+  notes: Record<string, string>;
+  /** URL and name of the next openDeck(). */
+  deck: { url: string; name: string };
+}
+
+/** Install the stand-in bridge, load the app and serve the decks. */
+async function setup(page: Page, init: Init = { notes: {} }): Promise<string[]> {
+  const errors: string[] = [];
+  page.on('pageerror', e => { if (!BENIGN.test(e.message)) errors.push(e.message); });
+  await page.addInitScript(([init, sha, url]) => {
+    const st: Stub = { notes: { ...init.notes }, deck: { url, name: 'deck.html' } };
+    (window as unknown as { stub: Stub }).stub = st;
+    const pick = (): Promise<{ path: null; name: string; bytes: Uint8Array } | null> => new Promise(resolve => {
+      // A file input, so Playwright's file chooser (openPdf helper) works through the bridge.
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.hidden = true;
+      input.addEventListener('change', async () => {
+        const f = input.files && input.files[0];
+        input.remove();
+        resolve(f ? { path: null, name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) } : null);
+      });
+      document.body.appendChild(input);
+      input.click();
+    });
+    (window as unknown as { inkslide: unknown }).inkslide = {
+      platform: 'electron',
+      initialPath: async () => null,
+      openPdf: pick,
+      openDeck: async () => ({ kind: 'deck', path: null, name: st.deck.name, bytes: new Uint8Array(), sha256: sha, url: st.deck.url }),
+      readNotes: async (_f: unknown, key: string) => st.notes[key] ?? null,
+      writeNotes: async (_f: unknown, text: string, key: string) => { st.notes[key] = text; },
+      confirm: async () => true,
+      exportPdf: async () => false,
+      print: async () => false,
+      importNotes: async () => (init.importText ? { name: 'notes.json', text: init.importText } : null),
+      onOpenRequest: () => () => {},
+      onMenuCommand: () => () => {},
+      onCloseRequest: () => () => {},
+      pathForFile: () => '',
+      recentFiles: async () => [],
+      removeRecent: async () => {},
+      openRecent: async () => null,
+      onRecentChanged: () => {},
+    };
+  }, [init, SHA, DECK_URL] as const);
+  await page.goto('/');
+  await serveDeck(page, deckHtml, DECK_URL);
+  await serveDeck(page, notMarpHtml, NOT_MARP_URL);
+  return errors;
+}
+
+/** Open the stand-in's deck: the start screen's button, else File → Open Marp deck…. */
+async function openDeck(page: Page): Promise<void> {
+  const start = page.locator('.ink-open-deck');
+  if (await start.isVisible()) await start.click();
+  else await (await fileItem(page, 'open-deck')).click();
+}
+
+const frame = (page: Page) => page.frameLocator('iframe.ink-deck');
+const savedNotes = (page: Page) =>
+  page.evaluate(sha => (window as unknown as { stub: Stub }).stub.notes[sha] ?? null, SHA);
+const save = (page: Page) => page.evaluate(() => (window as unknown as { inkslideViewer: { save(): Promise<void> } }).inkslideViewer.save());
+
+test('opens a deck', async ({ page }) => {
+  const errors = await setup(page);
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  await expect(page.locator('iframe.ink-deck[sandbox="allow-scripts"]')).toHaveCount(1);
+  await expect(page.locator('.ink-page svg.ann-page')).toHaveCount(1);
+  await expect(frame(page).locator('svg[data-marpit-svg]').first()).toHaveClass(/bespoke-marp-active/);
+  expect(errors).toEqual([]);
+});
+
+test('writes on a slide and saves', async ({ page }) => {
+  await setup(page);
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  await penStroke(page, [0.2, 0.3], [0.6, 0.5]);
+  await expect(penStrokes(page)).toHaveCount(1);
+  await save(page);
+  const json = JSON.parse((await savedNotes(page))!);
+  expect(json.format).toBe('marp-notes');
+  expect(json.deck.source).toBeUndefined();
+  expect(json.deck.slides).toBe(4);
+  const s1 = json.pages.find((p: { id: string }) => p.id === 's1');
+  expect(s1.strokes).toHaveLength(1);
+});
+
+test('steps through fragments', async ({ page }) => {
+  await setup(page);
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  const slides = frame(page).locator('svg[data-marpit-svg]');
+  const shown = slides.nth(1).locator('[data-bespoke-marp-fragment="active"]');
+  await page.keyboard.press('ArrowRight');
+  await expectCounter(page, '2 / 4 · 0/3');
+  await expect(slides.nth(1)).toHaveClass(/bespoke-marp-active/);
+  for (const n of [1, 2, 3]) {
+    await page.keyboard.press('ArrowRight');
+    await expectCounter(page, `2 / 4 · ${n}/3`);
+    await expect(shown).toHaveCount(n);
+  }
+  await page.keyboard.press('ArrowRight');
+  await expectCounter(page, '3 / 4');
+  await expect(slides.nth(2)).toHaveClass(/bespoke-marp-active/);
+  await page.keyboard.press('ArrowLeft');
+  await expectCounter(page, '2 / 4 · 3/3');
+  await expect(slides.nth(1)).toHaveClass(/bespoke-marp-active/);
+  await expect(shown).toHaveCount(3);
+  await page.keyboard.press('ArrowLeft');
+  await expectCounter(page, '2 / 4 · 2/3');
+  await expect(shown).toHaveCount(2);
+});
+
+test('fast steps stay in step with the deck', async ({ page }) => {
+  await setup(page);
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  const slides = frame(page).locator('svg[data-marpit-svg]');
+  // A page turn and fragment steps before the deck has reached the new slide.
+  for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowRight');
+  await expectCounter(page, '2 / 4 · 3/3');
+  await expect(slides.nth(1)).toHaveClass(/bespoke-marp-active/);
+  await expect(slides.nth(1).locator('[data-bespoke-marp-fragment="active"]')).toHaveCount(3);
+  // Back from slide 3 and on stepping back at once: slide 2 with all fragments, then one less.
+  await page.keyboard.press('ArrowRight');
+  await expectCounter(page, '3 / 4');
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('ArrowLeft');
+  await expectCounter(page, '2 / 4 · 2/3');
+  await expect(slides.nth(1)).toHaveClass(/bespoke-marp-active/);
+  await expect(slides.nth(1).locator('[data-bespoke-marp-fragment="active"]')).toHaveCount(2);
+  await page.waitForTimeout(300); // no late report moves it again
+  await expectCounter(page, '2 / 4 · 2/3');
+});
+
+test('blank page hides the frame', async ({ page }) => {
+  await setup(page);
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  const deck = page.locator('iframe.ink-deck');
+  await expect(deck).toBeVisible();
+  await page.keyboard.press('b');
+  await expectCounter(page, '1 / 4 · blank 1/1');
+  await expect(deck).toBeHidden();
+  await page.keyboard.press('ArrowLeft');
+  await expectCounter(page, '1 / 4 · +1 blank');
+  await expect(deck).toBeVisible();
+});
+
+test('notes survive reopen', async ({ page }) => {
+  await setup(page);
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  await penStroke(page, [0.2, 0.3], [0.6, 0.5]);
+  await expect(penStrokes(page)).toHaveCount(1);
+  // Another document in between, then the same deck file under another name.
+  await openPdf(page, DECK_PDF);
+  await expect(page.locator('iframe.ink-deck')).toHaveCount(0);
+  await expect(penStrokes(page)).toHaveCount(0);
+  await page.evaluate(() => { (window as unknown as { stub: Stub }).stub.deck.name = 'renamed.html'; });
+  await openDeck(page);
+  await expect(page.locator('iframe.ink-deck')).toHaveCount(1);
+  await expectCounter(page, '1 / 4');
+  await expect(penStrokes(page)).toHaveCount(1);
+  // And the same deck again while it is open.
+  await openDeck(page);
+  await expect(page.locator('iframe.ink-deck')).toHaveCount(1);
+  await expect(penStrokes(page)).toHaveCount(1);
+});
+
+test('fewer slides than notes', async ({ page }) => {
+  await setup(page, { notes: { [SHA]: marpNotes(6, [1, 6]) } });
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  await expect(page.locator('.ann-banner-warn', { hasText: 'Notes deck has 6 slides, this deck has 4' })).toBeVisible();
+  await expect(page.locator('iframe.ink-deck')).toHaveCount(1);
+  await expect(penStrokes(page)).toHaveCount(1);
+});
+
+test('rejects a non-Marp html', async ({ page }) => {
+  await setup(page);
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  await penStroke(page, [0.2, 0.3], [0.6, 0.5]);
+  await page.evaluate(url => {
+    (window as unknown as { __inkslideDeckReadyMs: number }).__inkslideDeckReadyMs = 300;
+    const st = (window as unknown as { stub: Stub }).stub;
+    st.deck = { url, name: 'not-marp.html' };
+  }, NOT_MARP_URL);
+  await openDeck(page);
+  await expect(page.locator('.ann-banner-error', { hasText: 'Could not open not-marp.html' })).toContainText('did not start');
+  // The open deck stays, with its notes; the failed frame is gone.
+  await expect(page.locator('iframe.ink-deck')).toHaveCount(1);
+  await expect(page.locator('iframe.ink-deck')).toHaveAttribute('src', /t1/);
+  await expectCounter(page, '1 / 4');
+  await expect(penStrokes(page)).toHaveCount(1);
+});
+
+test('PDF still opens', async ({ page }) => {
+  await setup(page);
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  await openPdf(page, DECK_PDF);
+  await expect(page.locator('iframe.ink-deck')).toHaveCount(0);
+  await expectCounter(page, '1 / 4');
+  await page.keyboard.press('ArrowRight');
+  await expectCounter(page, '2 / 4');
+  await expect(page.locator('.ink-page')).toHaveAttribute('data-page-id', 'p2');
+});
+
+test('imports Marp Notes json', async ({ page }) => {
+  await setup(page, { notes: {}, importText: marpNotes(4, [2]) });
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  await (await fileItem(page, 'load')).click();
+  await expect(page.locator('.ann-banner', { hasText: 'Imported notes.json' })).toBeVisible();
+  await expect(page.locator('.ann-banner', { hasText: 'scaled' })).toHaveCount(0);
+  await expect(penStrokes(page)).toHaveCount(0);
+  await page.keyboard.press('ArrowRight');
+  await expectCounter(page, '2 / 4 · 0/3');
+  await expect(penStrokes(page)).toHaveCount(1);
+});
+
+test('overview shows slide tiles', async ({ page }) => {
+  await setup(page);
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  await penStroke(page, [0.2, 0.3], [0.6, 0.5]);
+  await page.locator('.ann-bar [data-id="page-label"]').click();
+  await expect(page.locator('#ann-ov')).toBeVisible();
+  const items = page.locator('#ann-ov .ann-ov-item');
+  await expect(items).toHaveCount(4);
+  await expect(items.locator('.ann-ov-num')).toHaveText(['1', '2', '3', '4']);
+  await expect(items.nth(0).locator('svg path.ann-stroke-pen')).toHaveCount(1);
+  await expect(items.nth(0).locator('.ink-ov-pdf')).toHaveCount(0);
+  await items.nth(2).click();
+  await expectCounter(page, '3 / 4');
+});

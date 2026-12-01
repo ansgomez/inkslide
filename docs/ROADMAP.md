@@ -46,6 +46,9 @@ desktop app uses Electron.
   provider grants folder access and writes in place, offline folders, and what happens with
   Dropbox's conflicted copies when the iPad and the desktop edit the same notes. A "save notes
   to Files" button would be a smaller first step.
+- **PDF notes onto a Marp deck:** importing notes made on a deck's PDF (v2/v3, `p<n>` pages)
+  into the open HTML deck would need the inverse of the Marp-to-PDF scaling; for now the import
+  reports the size difference as for any other mismatch.
 - **Presenter mode:** try it with a real projector on Linux, Windows and macOS. On Wayland the
   compositor places windows itself, so the audience window opens as a window for the user to
   drag to the projector. It then goes full screen by itself, but only when the two displays

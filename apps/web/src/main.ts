@@ -51,6 +51,10 @@ if (presenterMode) {
 
 document.body.dataset.platform = adapter.platform;
 $('.ink-open').addEventListener('click', () => void viewer.openFrom());
+// Marp HTML decks: only where the adapter can open them (Tauri).
+const openDeckButton = $('.ink-open-deck');
+openDeckButton.hidden = !adapter.openDeck;
+openDeckButton.addEventListener('click', () => void viewer.openDeck());
 
 // Drag and drop: a PDF opens, a .json imports notes into the open PDF.
 const hasFiles = (e: DragEvent): boolean => !!e.dataTransfer && [...e.dataTransfer.types].includes('Files');

@@ -32,13 +32,14 @@ import {
   createAnnotator, NotesDoc, type Annotator, type Capture, type NotesBackup, type Paper, type PdfFile, type RectLike,
   type Surface,
 } from '@inkslide/annotate';
-import { deckFromPdf, loadNotesText, serializeNotes, sha256Hex } from '@inkslide/annotate/io';
+import { deckFromPdf, isDeckFile, loadNotesText, serializeNotes, sha256Hex } from '@inkslide/annotate/io';
 import { PAPERS, pagesGroup, type PagesController, type PagesHost } from '@inkslide/annotate/pages';
 import * as render from '@inkslide/annotate/render';
 import type { ToolRenderer } from '@inkslide/annotate/tools';
 import { dockItems, ICONS, isTyping, registerGroup, type ToolbarHost, type ToolbarItem } from '@inkslide/annotate/toolbar';
 import { banner } from './banner';
-import { pageCounter, pdfPageNumber, sourceStep } from './counter';
+import { pageCounter, slideIdOf, slideNumber, sourceStep } from './counter';
+import { DECK_READY_MS, deckTurn, openDeckSource, type DeckAt, type DeckSource } from './deck/source';
 import { storedItem, storeItem } from './dom';
 import { buildAnnotatedPdf } from './export';
 import {
@@ -76,6 +77,15 @@ ICONS.fitWidth = '<path d="M7 3h10v18H7z"/><path d="M3 12h6M21 12h-6M5 10l-2 2 2
 
 /** Wait before reading saved notes that could not be read or loaded once more (a sync client may hold them). */
 export const NOTES_RETRY_MS = 1000;
+/** After a deck `go`, its reports of another slide are older than the go for at most this long (helper.js gives up after 1 s). */
+const DECK_GO_MS = 1500;
+
+declare global {
+  interface Window {
+    /** Test hook: how long a deck may take to start (default DECK_READY_MS). */
+    __inkslideDeckReadyMs?: number;
+  }
+}
 
 /** Load notes text into `doc`; returns what to tell the user (Marp scaling, problems, notices). */
 function loadNotesMessages(doc: NotesDoc, text: string): string[] {
@@ -92,11 +102,16 @@ export interface PageSurface extends Surface {
 /** The viewer's PagesController, with a jump to a PDF page. */
 type ViewerPages = PagesController & { jump(n: number): void };
 
-/** One opened PDF. */
-interface Session {
+/** What a document is shown on: a PDF, or a Marp HTML deck in its frame (exactly one is set). */
+interface Background {
+  pdf: PdfDoc | null;
+  deck: DeckSource | null;
+}
+
+/** One opened PDF or Marp deck. */
+interface Session extends Background {
   file: PdfFile;
   sha256: string;
-  pdf: PdfDoc;
   doc: NotesDoc;
   app: Annotator;
   overview: Overview;
@@ -108,6 +123,13 @@ interface Session {
   hasBackup: boolean;
   /** Counts the changes of the notes (to see whether they changed during a wait). */
   revision: number;
+  /** Deck: the slide and fragments shown, as last asked (go, step) or reported by the deck. */
+  deckAt: DeckAt;
+  /**
+   * Deck: where the last go (and the steps after it) lead, until the deck reports
+   * getting there (reports until then are older, and ignored) or the time is up.
+   */
+  deckGo: { slide: number; fragment: number; until: number } | null;
   unbind: () => void;
 }
 
@@ -124,15 +146,17 @@ export interface ViewerElements {
 export interface Viewer {
   /** The open document, null before the first. */
   readonly session: Session | null;
-  /** Open `file`, saving the open PDF's notes first; a request during an open waits for it. */
+  /** Open `file` (a PDF or a DeckFile), saving the open document's notes first; a request during an open waits for it. */
   open(file: PdfFile): Promise<void>;
   /** Ask the adapter for a PDF (dialog, or `path` / URL) and open it. */
   openFrom(path?: string): Promise<void>;
+  /** Ask the adapter for a Marp HTML deck (adapter.openDeck) and open it. */
+  openDeck(): Promise<void>;
   /** Open a dropped / picked File. */
   openFile(file: File): Promise<void>;
-  /** Show a page ("p3", a blank page id). */
+  /** Show a page ("p3", "s3", a blank page id). */
   show(pageId: string): void;
-  /** Show PDF page n (clamped). */
+  /** Show source page n (clamped). */
   jump(n: number): void;
   /** Whole page or page width (W); remembered. */
   readonly fitMode: FitMode;
@@ -184,6 +208,8 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
   let opening = false;
   /** A PDF asked for while another opens: opened after it (the latest request wins). */
   let queued: PdfFile | null = null;
+  /** Cancels the deck being started by the open in progress (a newer request came). */
+  let starting: AbortController | null = null;
   let printing = false;
   /** Bitmap key on the PDF canvas (to skip redundant draws). */
   let shownKey = '';
@@ -195,6 +221,11 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
   const backupButton = adapter.platform !== 'electron' && !!adapter.revertToBackup;
 
   const dpr = (): number => window.devicePixelRatio || 1;
+  /** Source page number of `pageId` in the open document (s<n> of a deck, p<n> of a PDF), else null. */
+  const slideOf = (pageId: string, doc: NotesDoc | undefined = s?.doc): number | null => {
+    const n = slideNumber(pageId);
+    return doc && n !== null && slideIdOf(doc, n) === pageId ? n : null;
+  };
   const ask = (message: string): Promise<boolean> =>
     (adapter.confirm ? adapter.confirm(message) : Promise.resolve(window.confirm(message)));
 
@@ -270,7 +301,7 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
   function replaceNotes(ses: Session, text: string): string[] {
     const warnings = loadNotesMessages(ses.doc, text);
     ses.app.select(null);
-    show(ses.doc.getPage(ses.current) || pdfPageNumber(ses.current) ? ses.current : 'p1');
+    show(ses.doc.getPage(ses.current) || slideOf(ses.current) ? ses.current : slideIdOf(ses.doc, 1));
     ses.app.refresh();
     return warnings;
   }
@@ -305,8 +336,8 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
 
   /** Paint the shown PDF page: cached bitmap at once (any scale as stand-in), exact one when ready. */
   function paint(): void {
-    if (!s || !fit) return;
-    const n = pdfPageNumber(s.current);
+    if (!s || !s.pdf || !fit) return;
+    const n = slideOf(s.current);
     if (n === null) return;
     const scale = renderScale(sizeOf(s.current), fit.scale, dpr(), view.zoom);
     const key = bitmapKey(n, scale);
@@ -330,13 +361,13 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
 
   /** Pre-render the PDF pages before and after the shown one at their fit size. */
   function prefetch(): void {
-    if (!s) return;
+    if (!s || !s.pdf) return;
     const own = s.doc.ownerSlide(s.current);
     if (own == null) return;
     const pages: [number, number][] = [];
     for (const n of [own + 1, own - 1]) {
       if (n < 1 || n > s.doc.deck.slides) continue;
-      const id = `p${n}`;
+      const id = slideIdOf(s.doc, n);
       const f = fitFor(id);
       pages.push([n, renderScale(sizeOf(id), f.scale, dpr())]);
     }
@@ -507,7 +538,7 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
     if (existing) return existing;
     const page = s.doc.getPage(pageId);
     const blank = !!page && page.kind === 'blank';
-    if (!blank && pdfPageNumber(pageId) === null) return null;
+    if (!blank && slideOf(pageId) === null) return null;
     const { svg, layer, paper } = render.createPageSurface(s.doc.pageSize(pageId), {
       paper: blank ? (page as { paper: Paper }).paper : undefined,
       className: blank ? 'ink-surface ink-blank' : 'ink-surface',
@@ -525,13 +556,28 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
     return s ? (s.app.surfaces.get(s.current) as PageSurface | undefined) || null : null;
   }
 
-  function show(pageId: string): void {
+  /**
+   * Show page `pageId`. On a deck, a turn pauses the deck's media and a slide page sends the
+   * deck there: `back` (stepped back to it) shows all its fragments, else none; `deck` (the
+   * deck itself went there) sends nothing.
+   */
+  function show(pageId: string, how: 'back' | 'deck' | null = null): void {
     if (!s) return;
     const prev = currentSurface();
     const surface = surfaceFor(pageId);
     if (!surface) return;
     const turned = prev !== surface;
     s.current = pageId;
+    if (s.deck && turned) {
+      s.deck.pause();
+      const n = slideOf(pageId);
+      if (n !== null && how !== 'deck') {
+        const of = s.deck.info.fragments[n - 1] ?? 0;
+        s.deck.go(n, how === 'back' ? 'last' : 0);
+        s.deckAt = { slide: n, fragment: how === 'back' ? of : 0 };
+        s.deckGo = { ...s.deckAt, until: Date.now() + DECK_GO_MS };
+      }
+    }
     if (turned) {
       if (prev) keepView();
       else resetView(); // the first page of a PDF
@@ -564,7 +610,7 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
         s.app.surfaces.delete(id);
         if (s.current === id) {
           s.current = '';
-          show(`p${surface.n || 1}`);
+          show(slideIdOf(s.doc, surface.n || 1));
         }
       } else {
         surface.n = page.after;
@@ -573,20 +619,43 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
         render.syncImages(surface.layer, s.doc.images(id));
       }
     }
-    if (s.current && !s.doc.getPage(s.current) && pdfPageNumber(s.current) === null) show('p1');
+    if (s.current && !s.doc.getPage(s.current) && slideOf(s.current) === null) show(slideIdOf(s.doc, 1));
   }
 
   function pagesController(): ViewerPages {
     const ses = s!;
     const doc = ses.doc;
     const onBlank = (): boolean => !!(ses.app.surfaces.get(ses.current) as PageSurface | undefined)?.blank; // this session's, not s
+    /** Deck slide shown: its fragment count and how many are shown; null on a PDF or a blank page. */
+    const fragments = (): { n: number; at: number; of: number } | null => {
+      const n = ses.deck ? slideNumber(ses.current) : null;
+      if (!ses.deck || n === null || slideIdOf(doc, n) !== ses.current) return null;
+      const of = ses.deck.info.fragments[n - 1] ?? 0;
+      return { n, of, at: ses.deckAt.slide === n ? Math.min(ses.deckAt.fragment, of) : 0 };
+    };
+    /** The step shows or hides a fragment of the deck slide shown, not another page. */
+    const fragmentStep = (dir: -1 | 1): boolean => {
+      const f = fragments();
+      return !!f && deckTurn(f.of, f.at, dir) === 'fragment';
+    };
     return {
       step(dir) {
+        if (fragmentStep(dir)) {
+          const f = fragments()!;
+          ses.deckAt = { slide: f.n, fragment: f.at + dir };
+          if (ses.deckGo) ses.deckGo = { ...ses.deckGo, ...ses.deckAt }; // the deck adds it to the go
+          ses.deck!.step(dir);
+          ses.app.refresh();
+          return;
+        }
         const target = doc.neighbor(ses.current, dir);
-        if (target) show(target);
+        if (target) show(target, dir < 0 ? 'back' : null);
       },
-      canStep: dir => doc.neighbor(ses.current, dir) !== null,
-      label: () => pageCounter(doc, ses.current),
+      canStep: dir => fragmentStep(dir) || doc.neighbor(ses.current, dir) !== null,
+      label: () => {
+        const f = fragments();
+        return pageCounter(doc, ses.current, f ? { at: f.at, of: f.of } : undefined);
+      },
       insert(paper) {
         const full = doc.pageRoom();
         if (full) return void banner(`No blank page added: ${full}`, 'warn');
@@ -615,12 +684,12 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
         const id = ses.current;
         const prev = doc.neighbor(id, -1);
         doc.deletePage(id); // pagesChanged() moves to the owning PDF page
-        if (prev) show(prev);
+        if (prev) show(prev, 'back');
       },
       onBlank,
       jump(n) {
         if (!Number.isFinite(n)) return;
-        show(`p${Math.max(1, Math.min(doc.deck.slides, Math.round(n)))}`);
+        show(slideIdOf(doc, Math.max(1, Math.min(doc.deck.slides, Math.round(n)))));
       },
     };
   }
@@ -652,7 +721,7 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
         case 'PageDown': pageKey(1); break;
         case 'PageUp': pageKey(-1); break;
         case ' ': pageKey(e.shiftKey ? -1 : 1); break;
-        case 'Home': show('p1'); break;
+        case 'Home': show(slideIdOf(s.doc, 1)); break;
         case 'End': {
           const seq = s.doc.sequence();
           show(seq[seq.length - 1]);
@@ -676,15 +745,17 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
   async function snapshotArea(ses: Session, pageId: string, rect: RectLike): Promise<Capture | null> {
     const page = ses.doc.getPage(pageId);
     const paper = page && page.kind === 'blank' ? page.paper : null;
-    const n = paper ? null : pdfPageNumber(pageId);
-    if (!paper && n === null) return null;
+    const n = paper ? null : slideOf(pageId, ses.doc);
+    // No snapshot of a deck slide (the frame's pixels cannot be read).
+    if (!paper && (n === null || !ses.pdf)) return null;
+    const pdf = ses.pdf;
     const size = ses.doc.pageSize(pageId);
     const f = fitFor(pageId);
     const zoom = s === ses && ses.current === pageId ? view.zoom : 1;
     const scale = snapshotScale(rect, renderScale(size, f.scale, dpr(), zoom), f.scale);
     return captureArea({
       size, paper, strokes: ses.doc.strokes(pageId), images: ses.doc.images(pageId),
-      background: n === null ? undefined : (canvas, area, k) => ses.pdf.renderArea(canvas, n, area, k),
+      background: n === null || !pdf ? undefined : (canvas, area, k) => pdf.renderArea(canvas, n, area, k),
     }, rect, scale);
   }
 
@@ -702,12 +773,14 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
     bitmaps.setDoc(null);
     shownKey = '';
     setSaveTarget(null);
-    void old.pdf.destroy();
+    if (old.pdf) void old.pdf.destroy();
+    old.deck?.destroy();
   }
 
   async function open(file: PdfFile): Promise<void> {
     if (opening) {
       queued = file;
+      starting?.abort(); // a deck still starting for the open in progress
       return;
     }
     opening = true;
@@ -721,21 +794,67 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
     if (next) await open(next);
   }
 
-  /** Open `file` in place of the open PDF (whose notes are saved first). */
+  /** How long a deck may take to start: DECK_READY_MS, or the test hook's value. */
+  const deckReadyMs = (): number => window.__inkslideDeckReadyMs ?? DECK_READY_MS;
+
+  /** What opening `file` needs before its notes are read: its background, hash, title and fresh notes. */
+  interface Prepared extends Background {
+    title: string;
+    sha256: string;
+    /** Source pages (PDF pages or deck slides). */
+    pages: number;
+    newDoc: () => NotesDoc;
+  }
+
+  /**
+   * Open the PDF, or start the deck in a frame in the page box (not shown until its
+   * session starts; removed again if it fails). `signal` cancels a deck still starting.
+   */
+  async function prepare(file: PdfFile, signal: AbortSignal): Promise<Prepared> {
+    if (isDeckFile(file)) {
+      const deck = await openDeckSource(pageEl, file.url, deckReadyMs(), signal);
+      const { slides, size } = deck.info;
+      const title = deck.info.title || file.name.replace(/\.html?$/i, '');
+      return { title, sha256: file.sha256, pages: slides, pdf: null, deck, newDoc: () => new NotesDoc({ title, slides, size }) };
+    }
+    const pdf = await openPdfDoc(file.bytes);
+    try {
+      const sha256 = await sha256Hex(file.bytes);
+      const title = pdf.title || file.name.replace(/\.pdf$/i, '');
+      const pageSizes = pdf.pageSizes;
+      return { title, sha256, pages: pdf.numPages, pdf, deck: null,
+        newDoc: () => new NotesDoc(deckFromPdf({ title, pageSizes, sha256 })) };
+    } catch (e) {
+      void pdf.destroy();
+      throw e;
+    }
+  }
+
+  /** Open `file` in place of the open document (whose notes are saved first). */
   async function load(file: PdfFile): Promise<void> {
     let loseUnsaved = false;
     /** Write the open PDF's notes; false if that failed and the user keeps that PDF open (asked once). */
     const saveOpen = async (): Promise<boolean> => loseUnsaved || (await saveNow()) ||
       (loseUnsaved = await ask('The notes of the open PDF could not be saved. Open the other PDF anyway and lose the unsaved notes?'));
-    let pdf: PdfDoc | null = null;
+    /** The opened PDF or deck until its session starts (else it is closed again). */
+    let bg: Background | null = null;
     try {
       if (!(await saveOpen())) return;
-      pdf = await openPdfDoc(file.bytes);
+      const cancel = new AbortController();
+      if (queued) cancel.abort(); // asked for during the save: no deck to start
+      starting = cancel;
+      let prepared: Prepared;
+      try {
+        prepared = await prepare(file, cancel.signal);
+      } catch (e) {
+        if (cancel.signal.aborted) return; // a newer request replaces this one
+        throw e;
+      } finally {
+        starting = null;
+      }
+      bg = { pdf: prepared.pdf, deck: prepared.deck };
       if (queued) return; // a newer request replaces this one
-      const sha256 = await sha256Hex(file.bytes);
-      const title = pdf.title || file.name.replace(/\.pdf$/i, '');
-      const pageSizes = pdf.pageSizes;
-      const newDoc = (): NotesDoc => new NotesDoc(deckFromPdf({ title, pageSizes, sha256 }));
+      const { title, sha256, newDoc } = prepared;
       // Saved notes that cannot be read or loaded (broken file, newer version, a
       // sync client holding it) are read once more after a second. Then the
       // backup is offered (desktop, browser), else the user decides whether to open
@@ -799,17 +918,20 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
           }
         }
       }
-      startSession(file, sha256, pdf, doc);
+      startSession(file, sha256, bg, doc);
+      bg = null;
       if (fromBackup) banner([`Opened the backup from ${fromBackup.when}.`, keptMsg, ...fromBackup.warnings].filter(Boolean).join('\n'), 'warn');
       else if (kept) banner(keptMsg, 'warn');
-      if (adapter.opened) void adapter.opened(file, { sha256, pages: pdf.numPages });
-      pdf = null;
+      // Recent files and the open PDF (desktop, browser) are PDFs only.
+      if (adapter.opened && prepared.pdf) void adapter.opened(file, { sha256, pages: prepared.pages });
       document.title = `${title} – Inkslide`;
     } catch (e) {
       console.error(e);
       banner(`Could not open ${file.name}: ${(e as Error).message || e}`, 'error');
     } finally {
-      if (pdf) void pdf.destroy(); // not opened after all
+      // Not opened after all.
+      if (bg?.pdf) void bg.pdf.destroy();
+      bg?.deck?.destroy();
     }
   }
 
@@ -821,7 +943,7 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
     }
     : liveInk.renderer;
 
-  function startSession(file: PdfFile, sha256: string, pdf: PdfDoc, doc: NotesDoc): void {
+  function startSession(file: PdfFile, sha256: string, { pdf, deck }: Background, doc: NotesDoc): void {
     const app = createAnnotator({
       doc, activeSurface: () => currentSurface(), renderer,
       captureArea: (pageId, rect) => snapshotArea(ses, pageId, rect),
@@ -830,12 +952,31 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
     });
     app.sync = mirror;
     const ses: Session = {
-      file, sha256, pdf, doc, app, current: 'p1', defaultPaper: storedPaper(), hasBackup: false, revision: 0,
+      file, sha256, pdf, deck, doc, app, current: slideIdOf(doc, 1), defaultPaper: storedPaper(), hasBackup: false, revision: 0,
+      deckAt: deck ? deck.at : { slide: 1, fragment: 0 }, deckGo: null,
       overview: null as unknown as Overview, pages: null as unknown as ViewerPages, unbind: () => {},
     };
     s = ses;
     doc.onChange((_pageId, kind) => { if (kind !== 'saved') ses.revision++; });
-    bitmaps.setDoc(pdf);
+    if (pdf) bitmaps.setDoc(pdf);
+    if (deck) {
+      deck.frame.classList.add('is-live'); // shown from now on (CSS)
+      // The PDF canvas is covered by the frame: free the last PDF page's pixels.
+      pdfCanvas.width = pdfCanvas.height = 1;
+      deck.onAt(at => {
+        if (s !== ses) return;
+        const go = ses.deckGo;
+        // Reports until the deck got where the last go leads are stale.
+        if (!go || (at.slide === go.slide && at.fragment === go.fragment) || Date.now() > go.until) {
+          ses.deckGo = null;
+          ses.deckAt = at;
+          // The deck went to another slide itself (a tap on a link or button in it).
+          const n = slideOf(ses.current);
+          if (n !== null && n !== at.slide) show(slideIdOf(doc, at.slide), 'deck');
+        }
+        app.refresh();
+      });
+    }
     const pages = pagesController();
     app.pages = ses.pages = pages;
     ses.overview = createOverview({
@@ -876,7 +1017,7 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
     document.body.classList.add('has-doc');
     app.toggle(true); // a PDF opens ready to write on; A switches to plain viewing
     mirror?.opened(file, doc);
-    show('p1');
+    show(slideIdOf(doc, 1));
   }
 
   // ── Toolbar groups ───────────────────────────────────────────
@@ -907,6 +1048,8 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
     id: 'file', label: 'File',
     items: [
       { id: 'open', title: 'Open PDF (Ctrl/Cmd+O)', icon: 'open', onClick: () => void viewer.openFrom(), menu: true, label: 'Open PDF…' },
+      { id: 'open-deck', title: 'Open a Marp HTML deck', icon: 'open', onClick: () => void viewer.openDeck(),
+        menu: true, label: 'Open Marp deck…', hidden: () => !adapter.openDeck },
       {
         id: 'save', icon: 'save', onClick: () => void viewer.save(),
         title: () => ({
@@ -950,6 +1093,16 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
         if (file) await open(file);
       } catch (e) {
         banner(`Could not open the PDF: ${(e as Error).message || e}`, 'error');
+      }
+    },
+
+    async openDeck() {
+      if (!adapter.openDeck) return;
+      try {
+        const file = await adapter.openDeck();
+        if (file) await open(file);
+      } catch (e) {
+        banner(`Could not open the deck: ${(e as Error).message || e}`, 'error');
       }
     },
 
