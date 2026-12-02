@@ -1159,15 +1159,17 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
       const { bytes, warnings } = await buildAnnotatedPdf(ses.file.bytes, ses.doc.toJSON());
       return { bytes, warnings, name: ses.file.name.replace(/\.pdf$/i, '') + '-notes.pdf' };
     }
-    banner('Pick the PDF version of this deck (marp --pdf) to export onto.');
-    const pdf = await adapter.openPdf();
+    const hint = banner('Pick the PDF version of this deck (marp --pdf) to export onto.');
+    let pdf: PdfFile | null;
+    try { pdf = await adapter.openPdf(); } finally { hint(); }
     if (!pdf) return null;
     const slides = ses.doc.deck.slides;
     const probe = await openPdfDoc(pdf.bytes);
     const pages = probe.numPages;
     void probe.destroy();
     if (pages !== slides) {
-      throw new Error(`The PDF has ${pages} pages, the deck ${slides} slides. Export the deck as PDF again (marp --pdf) and pick that.`);
+      banner(`The PDF has ${pages} pages, the deck ${slides} slides. Export the deck as PDF again (marp --pdf) and pick that.`, 'error');
+      return null;
     }
     const { bytes, warnings } = await buildAnnotatedPdf(pdf.bytes, ses.doc.toJSON());
     return { bytes, warnings, name: ses.file.name.replace(/\.html?$/i, '') + '-notes.pdf' };

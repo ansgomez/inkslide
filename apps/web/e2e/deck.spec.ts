@@ -441,6 +441,20 @@ test('refuses a PDF with another page count', async ({ page }) => {
   await openDeck(page);
   await expectCounter(page, '1 / 4');
   await (await fileItem(page, 'pdf')).click();
-  await expect(page.locator('.ann-banner-error')).toContainText('the deck 4 slides');
+  const err = page.locator('.ann-banner-error');
+  await expect(err).toContainText('the deck 4 slides');
+  expect(((await err.locator('.ann-banner-text').textContent()) ?? '').startsWith('The PDF has')).toBe(true);
+  await expect(page.locator('.ann-banner', { hasText: 'Pick the PDF version' })).toHaveCount(0);
+  expect(await exported(page)).toBeNull();
+});
+
+test('cancelling the PDF picker leaves no banner', async ({ page }) => {
+  await setup(page);
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  await page.evaluate(() => { (window as unknown as { inkslide: { openPdf(): Promise<null> } }).inkslide.openPdf = async () => null; });
+  await (await fileItem(page, 'pdf')).click();
+  await page.waitForTimeout(300);
+  await expect(page.locator('.ann-banner')).toHaveCount(0);
   expect(await exported(page)).toBeNull();
 });

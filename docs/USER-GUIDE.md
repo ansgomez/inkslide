@@ -40,7 +40,7 @@ is still loading opens right after it.
 
 ## Opening a Marp deck (iPad)
 
-On the iPad (the Tauri app) **Open Marp deck** on the start page, or in the ⋯ menu, opens a
+On the iPad (the Tauri app) **Open Marp deck…** on the start page, or in the ⋯ menu, opens a
 single-file Marp HTML deck (`marp --html`, for example `make single`). The deck runs as it
 does in a browser, with its transitions and animations, and you write on it with the same
 tools as on a PDF. Notes are kept per slide, next to the notes of your PDFs.
