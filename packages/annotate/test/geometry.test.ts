@@ -89,12 +89,13 @@ describe('classic outline', () => {
 });
 
 describe('strokeOutline engines', () => {
-  afterEach(() => g.setOutlineEngine('classic'));
+  afterEach(() => g.setOutlineEngine('smooth'));
   const pts: Point[] = [[0, 0, 0.5], [20, 5, 0.6], [40, 0, 0.7], [60, 10, 0.5]];
 
-  it('uses the classic outline by default', () => {
-    expect(g.getOutlineEngine()).toBe('classic');
-    expect(g.strokeOutline(pts, 4)).toEqual(g.classicOutline(pts, 4));
+  it('uses the smoothed outline by default', () => {
+    expect(g.getOutlineEngine()).toBe('smooth');
+    expect(g.strokeOutline(pts, 4)).toEqual(g.smoothOutline(pts, 4));
+    expect(g.strokeOutline(pts, 4, { engine: 'classic' })).toEqual(g.classicOutline(pts, 4));
   });
 
   it('uses perfect-freehand when asked', () => {
@@ -315,5 +316,41 @@ describe('laserTrail', () => {
 
   it('gives a single point full pressure', () => {
     expect(g.laserTrail([[5, 5]], 140)).toEqual([[5, 5, 1]]);
+  });
+});
+
+describe('smoothOutline', () => {
+  // A level line written with Pencil-like pressure jitter (alternating ±0.03 around 0.2).
+  const jittery: Point[] = Array.from({ length: 60 }, (_, i) => [i * 0.5, 100, 0.2 + (i % 2 ? 0.03 : -0.03)]);
+  // Half-width of the outline at each x: the outline's top edge (y < 100) distance to the centerline.
+  const widths = (poly: g.Vec2[]) => poly.filter(p => p[1] < 100 && p[0] > 3 && p[0] < 26).map(p => 100 - p[1]);
+  const spread = (v: number[]) => Math.max(...v) - Math.min(...v);
+
+  it('evens out pressure jitter along the edge', () => {
+    const classic = spread(widths(g.classicOutline(jittery, 2.1)));
+    const smooth = spread(widths(g.smoothOutline(jittery, 2.1)));
+    expect(classic).toBeGreaterThan(0.05);
+    expect(smooth).toBeLessThan(classic / 3);
+  });
+
+  it('keeps where the stroke starts and ends', () => {
+    const pts: Point[] = [[0, 0, 0.5], [3, 4, 0.5], [7, 2, 0.5], [12, 9, 0.5]];
+    const box = g.pointsBBox(g.smoothOutline(pts, 4));
+    const ref = g.pointsBBox(g.classicOutline(pts, 4));
+    expect(box.minX).toBeCloseTo(ref.minX, 5);
+    expect(box.maxX).toBeCloseTo(ref.maxX, 5);
+  });
+
+  it('draws dots and two-point lines like classic', () => {
+    expect(g.smoothOutline([[5, 5, 0.5]], 4)).toEqual(g.classicOutline([[5, 5, 0.5]], 4));
+    expect(g.smoothOutline([], 4)).toEqual([]);
+    const line: Point[] = [[0, 0, 0.5], [100, 0, 0.5]];
+    expect(g.pointsBBox(g.smoothOutline(line, 4))).toEqual(g.pointsBBox(g.classicOutline(line, 4)));
+  });
+
+  it('treats a missing pressure as 0.5', () => {
+    const out = g.smoothOutline([[0, 0], [5, 1], [10, 0]] as unknown as Point[], 4);
+    expect(out.every(p => Number.isFinite(p[0]) && Number.isFinite(p[1]))).toBe(true);
+    expect(out).toEqual(g.smoothOutline([[0, 0, 0.5], [5, 1, 0.5], [10, 0, 0.5]], 4));
   });
 });

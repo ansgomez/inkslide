@@ -228,11 +228,38 @@ export function freehandOutline(
   return getStroke(input, { ...FREEHAND_OPTIONS, ...options, size }) as Vec2[];
 }
 
-/** Pen outline: the original Marp Notes polygon or perfect-freehand. */
-export type OutlineEngine = 'classic' | 'freehand';
+// ── Outline (smoothed classic) ─────────────────────────────────
 
-/** Outline used when strokeOutline gets no engine. Classic until the freehand look is approved. */
-let defaultEngine: OutlineEngine = 'classic';
+/** Pressure is averaged over this many points on each side (smoothOutline). */
+const SMOOTH_PRESSURE_REACH = 3;
+
+/**
+ * The classic outline of a lightly smoothed centerline. Pencil samples come
+ * about every 0.5 units with jittery pressure and direction; classicOutline
+ * puts an edge vertex at every one, so that jitter shows as lumps along the
+ * edges. This evens it out for drawing only (stored points are unchanged):
+ * sparse points are filled in, pressure is averaged over ±3 points and the
+ * position gets a 1-2-1 filter; the first and last point stay where they are.
+ */
+export function smoothOutline(points: readonly (readonly number[])[], size: number): Vec2[] {
+  if (points.length < 3) return classicOutline(points, size);
+  const r = resample(points.map(p => [p[0], p[1], p[2] == null ? 0.5 : p[2]] as Point), Math.max(0.75, size * 0.6));
+  const n = r.length;
+  const out: Point[] = r.map((q, i) => {
+    let sum = 0, c = 0;
+    for (let k = Math.max(0, i - SMOOTH_PRESSURE_REACH); k <= Math.min(n - 1, i + SMOOTH_PRESSURE_REACH); k++) { sum += r[k][2]; c++; }
+    if (i === 0 || i === n - 1) return [q[0], q[1], sum / c];
+    const a = r[i - 1], b = r[i + 1];
+    return [(a[0] + 2 * q[0] + b[0]) / 4, (a[1] + 2 * q[1] + b[1]) / 4, sum / c];
+  });
+  return classicOutline(out, size);
+}
+
+/** Pen outline: the original Marp Notes polygon, that polygon smoothed, or perfect-freehand. */
+export type OutlineEngine = 'classic' | 'smooth' | 'freehand';
+
+/** Outline used when strokeOutline gets no engine. */
+let defaultEngine: OutlineEngine = 'smooth';
 
 /** Set the outline engine pen strokes use by default (screen and export). */
 export function setOutlineEngine(engine: OutlineEngine): void { defaultEngine = engine; }
@@ -241,7 +268,7 @@ export function getOutlineEngine(): OutlineEngine { return defaultEngine; }
 
 /** Options of strokeOutline. */
 export interface OutlineOptions {
-  /** 'classic' (Marp Notes) or 'freehand' (perfect-freehand); default from setOutlineEngine. */
+  /** 'classic' (Marp Notes), 'smooth' (classic, smoothed) or 'freehand' (perfect-freehand); default from setOutlineEngine. */
   engine?: OutlineEngine;
   /** Extra perfect-freehand options (freehand engine only). */
   freehand?: StrokeOptions;
@@ -254,9 +281,9 @@ export interface OutlineOptions {
 export function strokeOutline(
   points: readonly (readonly number[])[], size: number, options: OutlineOptions = {},
 ): Vec2[] {
-  return (options.engine || defaultEngine) === 'freehand'
-    ? freehandOutline(points, size, options.freehand)
-    : classicOutline(points, size);
+  const engine = options.engine || defaultEngine;
+  if (engine === 'freehand') return freehandOutline(points, size, options.freehand);
+  return engine === 'smooth' ? smoothOutline(points, size) : classicOutline(points, size);
 }
 
 // ── SVG path strings ───────────────────────────────────────────

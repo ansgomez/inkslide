@@ -43,7 +43,7 @@ describe('geometry matches legacy geometry.js', () => {
     for (const pts of cases) {
       expect(g.smoothPoints(pts)).toEqual(legacyGeometry.smoothPoints(pts));
       for (const size of [2, 7, 12]) {
-        const poly = g.strokeOutline(pts, size);
+        const poly = g.strokeOutline(pts, size, { engine: 'classic' });
         expect(poly).toEqual(legacyGeometry.strokeOutline(pts, size));
         expect(g.outlinePath(poly)).toBe(legacyGeometry.outlinePath(poly));
       }
