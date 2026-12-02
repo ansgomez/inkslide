@@ -65,6 +65,10 @@ html, body {
 .ink-page > iframe.ink-deck { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; background: #fff; }
 .ink-page > iframe.ink-deck:not(.is-live) { opacity: 0; }
 .ink-page.is-blank > iframe.ink-deck { visibility: hidden; }
+/* Interact tool: taps reach the deck, not the ink layer. */
+.ink-page.is-interact > iframe.ink-deck { pointer-events: auto; }
+.ink-page.is-interact > svg.ann-page, .ink-page.is-interact > svg.ann-page .ann-hit,
+.ink-page.is-interact > canvas.ink-live { pointer-events: none !important; }
 
 /* The live stroke never takes input: events reach the SVG below. */
 .ink-live { pointer-events: none; z-index: 2; }

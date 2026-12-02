@@ -590,6 +590,7 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
     if (prev && turned) prev.svg.remove();
     if (!surface.svg.isConnected) pageEl.insertBefore(surface.svg, liveCanvas);
     pageEl.classList.toggle('is-blank', !!surface.blank);
+    if (surface.blank) setInteract(false);
     pageEl.dataset.pageId = pageId;
     paint();
     mirror?.shown(pageId);
@@ -801,8 +802,22 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
     ses.deckTimer = setTimeout(() => reconcileDeck(ses), ms);
   }
 
+  /** Interact tool: taps go to the deck, not the ink layer. Only on a deck's slide page. */
+  let interact = false;
+  function setInteract(on: boolean): void {
+    on = on && !!s?.deck && !pageEl.classList.contains('is-blank');
+    if (on === interact) return;
+    interact = on;
+    pageEl.classList.toggle('is-interact', on);
+    if (s) {
+      s.app.input.cancel();
+      s.app.refresh();
+    }
+  }
+
   function closeSession(): void {
     if (!s) return;
+    setInteract(false);
     const old = s;
     clearTimeout(old.deckTimer);
     s = null;
@@ -991,8 +1006,15 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
       captureArea: (pageId, rect) => snapshotArea(ses, pageId, rect),
       importImage,
       notify: (text, kind) => { banner(text, kind); },
+      onToolChange: () => setInteract(false), // choosing a pen ends Interact
     });
     app.sync = mirror;
+    app.toolItems = [{
+      id: 'interact', icon: 'hand', title: 'Interact (I): taps go to the deck; pick a pen to write again',
+      onClick: () => setInteract(!interact),
+      active: () => interact,
+      hidden: () => !s?.deck,
+    }];
     const ses: Session = {
       file, sha256, pdf, deck, doc, app, current: slideIdOf(doc, 1), defaultPaper: storedPaper(), hasBackup: false, revision: 0,
       deckAt: deck ? deck.at : { slide: 1, fragment: 0 }, deckGo: null, deckTimer: 0,
@@ -1034,6 +1056,10 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
     });
     app.overview = ses.overview;
     app.onPagesChanged = () => pagesChanged();
+    app.keymap.push({
+      test: e => e.code === 'KeyI' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !!ses.deck,
+      run: () => setInteract(!interact),
+    });
     app.keymap.push({ test: e => e.code === 'KeyB' && !e.ctrlKey && !e.metaKey && !e.altKey, run: () => pages.insert() });
     app.onRefresh = () => {
       const save = app.toolbar && app.toolbar.el.querySelector<HTMLElement>('.ann-btn[data-id="save"]');

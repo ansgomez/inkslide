@@ -17,6 +17,8 @@ import { COLORS, SIZE_LABELS, SIZE_PRESETS, SIZES, TOOLS, type ToolId } from './
 
 /** Icon markup by name (the inside of a 24×24 <svg>). */
 export const ICONS: Record<string, string> = {
+  // Interact: a hand (taps go to the page below).
+  hand: '<path d="M9 11V5.5a1.5 1.5 0 013 0V11"/><path d="M12 10V4.5a1.5 1.5 0 013 0V11"/><path d="M15 10.5V6.5a1.5 1.5 0 013 0V15a6 6 0 01-6 6h-1a6 6 0 01-4.7-2.3L4 14.5a1.6 1.6 0 012.4-2L9 15V8a1.5 1.5 0 013 0"/>',
   annotate: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   pen: '<path d="M3 21l3.5-1L19 7.5 16.5 5 4 17.5z"/><path d="M14.5 7l2.5 2.5"/>',
@@ -138,6 +140,8 @@ export interface ToolbarHost {
   clipboardKey(kind: 'copy' | 'cut' | 'paste'): boolean;
   /** Leave the snapshot tool for the tool used before it (Escape). */
   leaveSnapshot?(): void;
+  /** Extra buttons after the tools (set before mount). */
+  toolItems?: ToolbarItem[];
 }
 
 /** Builds a group for an app; called once by createToolbar. */
@@ -201,11 +205,11 @@ registerGroup('mode', app => ({
 
 registerGroup('tools', app => ({
   id: 'tools', label: 'Tools',
-  items: TOOLS.map(t => ({
+  items: [...TOOLS.map(t => ({
     id: t.id, title: `${t.label} (${t.key})`, icon: t.id, caption: t.caption,
     onClick: () => app.setTool(t.id),
     active: () => app.tool === t.id,
-  })),
+  })), ...(app.toolItems ?? [])],
 }));
 
 registerGroup('colors', app => ({

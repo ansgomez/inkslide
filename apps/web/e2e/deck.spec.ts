@@ -351,3 +351,47 @@ test('overview shows slide tiles', async ({ page }) => {
   await items.nth(2).click();
   await expectCounter(page, '3 / 4');
 });
+
+test('interact passes taps to the deck', async ({ page }) => {
+  await setup(page);
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowRight'); // slide 2 has 3 fragments
+  await expectCounter(page, '4 / 4');
+  const btn = page.locator('.ann-bar [data-id="interact"]');
+  await expect(btn).toBeVisible();
+  await page.keyboard.press('i');
+  await expect(btn).toHaveClass(/is-active/);
+  await expect(frame(page).locator('svg[data-marpit-svg]').nth(3)).toHaveClass(/bespoke-marp-active/);
+  const box = (await frame(page).locator('#tap').boundingBox())!;
+  const at = [box.x + box.width / 2, box.y + box.height / 2];
+  // The ink layer lets the point through to the frame.
+  expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.tagName, at)).toBe('IFRAME');
+  // WebKit hit-tests the section, not the button, in the deck's scaled foreignObject (the deck
+  // alone does the same there): the tap itself is checked on Chromium.
+  test.skip(test.info().project.name === 'webkit', 'WebKit hit-testing inside the deck');
+  await page.mouse.click(at[0], at[1]);
+  await expect.poll(() => page.frames().find(f => f !== page.mainFrame() && f.url().includes('__deck'))?.title()).toBe('tapped');
+});
+
+test('pen tool ends interact', async ({ page }) => {
+  await setup(page);
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  const btn = page.locator('.ann-bar [data-id="interact"]');
+  await page.keyboard.press('i');
+  await expect(btn).toHaveClass(/is-active/);
+  await expect(page.locator('.ink-page')).toHaveClass(/is-interact/);
+  await page.keyboard.press('p');
+  await expect(btn).not.toHaveClass(/is-active/);
+  await expect(page.locator('.ink-page')).not.toHaveClass(/is-interact/);
+  await penStroke(page, [0.2, 0.3], [0.6, 0.5]);
+  await expect(penStrokes(page)).toHaveCount(1);
+});
+
+test('interact is hidden for PDFs', async ({ page }) => {
+  await setup(page);
+  await openPdf(page, DECK_PDF);
+  await expectCounter(page, '1 / 4');
+  await expect(page.locator('.ann-bar [data-id="interact"]:visible')).toHaveCount(0);
+});
