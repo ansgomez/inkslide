@@ -176,6 +176,8 @@ export interface Annotator {
   keymap: Shortcut[];
   /** Extra toolbar buttons after the tools (set before mount). */
   toolItems?: ToolbarItem[];
+  /** Why tool `id` is off right now (its button is disabled, this is its title), or null if it is usable. */
+  toolOff?: (id: string) => string | null;
   pages: PagesController | null;
   overview: { open(): void; isOpen?(): boolean; prompt?(): string | null; refresh?(): void } | null;
   /** Called after model page changes (insert/delete/paper/undo/load). */

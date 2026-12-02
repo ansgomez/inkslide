@@ -142,6 +142,8 @@ export interface ToolbarHost {
   leaveSnapshot?(): void;
   /** Extra buttons after the tools (set before mount). */
   toolItems?: ToolbarItem[];
+  /** See Annotator.toolOff. */
+  toolOff?: (id: string) => string | null;
 }
 
 /** Builds a group for an app; called once by createToolbar. */
@@ -206,9 +208,10 @@ registerGroup('mode', app => ({
 registerGroup('tools', app => ({
   id: 'tools', label: 'Tools',
   items: [...TOOLS.map(t => ({
-    id: t.id, title: `${t.label} (${t.key})`, icon: t.id, caption: t.caption,
+    id: t.id, title: () => app.toolOff?.(t.id) ?? `${t.label} (${t.key})`, icon: t.id, caption: t.caption,
     onClick: () => app.setTool(t.id),
     active: () => app.tool === t.id,
+    disabled: () => !!app.toolOff?.(t.id),
   })), ...(app.toolItems ?? [])],
 }));
 

@@ -295,7 +295,7 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
       return (await adapter.keepUnreadableNotes(file, sha256)) ?? '';
     } catch (e) {
       const ok = await ask(`A copy of the notes file that could not be read could not be kept (${(e as Error).message || e}).\n\n` +
-        'Open the PDF anyway? Notes written now replace that file for good.');
+        `Open the ${isDeckFile(file) ? 'document' : 'PDF'} anyway? Notes written now replace that file for good.`);
       return ok ? '' : null;
     }
   }
@@ -591,6 +591,7 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
     if (!surface.svg.isConnected) pageEl.insertBefore(surface.svg, liveCanvas);
     pageEl.classList.toggle('is-blank', !!surface.blank);
     if (surface.blank) setInteract(false);
+    if (s.app.tool === 'snapshot' && snapshotOff()) s.app.setTool('pen'); // arrived on a deck slide
     pageEl.dataset.pageId = pageId;
     paint();
     mirror?.shown(pageId);
@@ -802,6 +803,12 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
     ses.deckTimer = setTimeout(() => reconcileDeck(ses), ms);
   }
 
+  const SNAPSHOT_OFF = "Snapshots work on a deck's blank pages.";
+  /** A deck slide is shown: the frame's pixels cannot be read, so the snapshot tool is off there. */
+  function snapshotOff(): boolean {
+    return !!s?.deck && !pageEl.classList.contains('is-blank');
+  }
+
   /** Interact tool: taps go to the deck, not the ink layer. Only on a deck's slide page. */
   let interact = false;
   function setInteract(on: boolean): void {
@@ -891,7 +898,9 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
     let loseUnsaved = false;
     /** Write the open PDF's notes; false if that failed and the user keeps that PDF open (asked once). */
     const saveOpen = async (): Promise<boolean> => loseUnsaved || (await saveNow()) ||
-      (loseUnsaved = await ask('The notes of the open PDF could not be saved. Open the other PDF anyway and lose the unsaved notes?'));
+      (loseUnsaved = await ask(s?.deck || isDeckFile(file)
+        ? 'The notes of the open document could not be saved. Open the other document anyway and lose the unsaved notes?'
+        : 'The notes of the open PDF could not be saved. Open the other PDF anyway and lose the unsaved notes?'));
     /** The opened PDF or deck until its session starts (else it is closed again). */
     let bg: Background | null = null;
     try {
@@ -930,7 +939,7 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
         if (backup && await ask(`The notes file could not be read (${saved.reason}). Open the backup from ${backup.when} instead?`)) {
           fromBackup = backup;
           doc = backup.doc;
-        } else if (!(await ask(`The saved notes of ${file.name} ${saved.problem}.\n\nOpen the PDF anyway? Notes written now replace the saved ones.`))) {
+        } else if (!(await ask(`The saved notes of ${file.name} ${saved.problem}.\n\nOpen the ${isDeckFile(file) ? 'document' : 'PDF'} anyway? Notes written now replace the saved ones.`))) {
           return;
         }
       }
@@ -1006,9 +1015,16 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
       captureArea: (pageId, rect) => snapshotArea(ses, pageId, rect),
       importImage,
       notify: (text, kind) => { banner(text, kind); },
-      onToolChange: () => setInteract(false), // choosing a pen ends Interact
+      onToolChange: id => {
+        setInteract(false); // choosing a pen ends Interact
+        if (id === 'snapshot' && snapshotOff()) app.setTool('pen'); // the shortcut, on a deck slide
+      },
     });
     app.sync = mirror;
+    app.toolOff = id => (id === 'snapshot' && snapshotOff() ? SNAPSHOT_OFF : null);
+    // Annotate mode on or off also ends Interact, else the Pencil cannot write while the pen shows as chosen.
+    const toggle = app.toggle;
+    app.toggle = on => { setInteract(false); toggle(on); };
     app.toolItems = [{
       id: 'interact', icon: 'hand', title: 'Interact (I): taps go to the deck; pick a pen to write again',
       onClick: () => setInteract(!interact),

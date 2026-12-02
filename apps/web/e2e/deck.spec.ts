@@ -458,3 +458,37 @@ test('cancelling the PDF picker leaves no banner', async ({ page }) => {
   await expect(page.locator('.ann-banner')).toHaveCount(0);
   expect(await exported(page)).toBeNull();
 });
+
+test('snapshot is off on deck slides, on for blank pages', async ({ page }) => {
+  await setup(page);
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  const snap = page.locator('.ann-bar [data-id="snapshot"]');
+  await expect(snap).toBeDisabled();
+  await expect(snap).toHaveAttribute('title', /blank pages/);
+  await page.keyboard.press('c'); // the shortcut does not enter the tool either
+  await expect(snap).not.toHaveClass(/is-active/);
+  await page.keyboard.press('b'); // a blank page after the slide
+  await expect(page.locator('.ink-page')).toHaveClass(/is-blank/);
+  await expect(snap).toBeEnabled();
+  await page.keyboard.press('c');
+  await expect(snap).toHaveClass(/is-active/);
+  await page.keyboard.press('ArrowLeft'); // back onto the slide: the tool falls back to the pen
+  await expect(page.locator('.ink-page')).not.toHaveClass(/is-blank/);
+  await expect(snap).not.toHaveClass(/is-active/);
+  await expect(snap).toBeDisabled();
+  await expect(page.locator('.ann-bar [data-id="pen"]')).toHaveClass(/is-active/);
+});
+
+test('toggling annotate mode ends interact', async ({ page }) => {
+  await setup(page);
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  await page.keyboard.press('i');
+  await expect(page.locator('.ink-page')).toHaveClass(/is-interact/);
+  await page.keyboard.press('a');
+  await page.keyboard.press('a');
+  await expect(page.locator('.ink-page')).not.toHaveClass(/is-interact/);
+  await penStroke(page, [0.2, 0.3], [0.6, 0.5]);
+  await expect(penStrokes(page)).toHaveCount(1);
+});
