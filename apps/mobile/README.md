@@ -31,10 +31,12 @@ smoke test.
   http://deck.localhost`; the deck's own (header of the scheme response) is `default-src 'none';
   script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; img-src data: blob:; media-src
   data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none';
-  base-uri 'none'; sandbox allow-scripts`. Tauri treats registered schemes as local origins, so
-  the frame's opaque origin (iframe sandbox and CSP sandbox) and `connect-src 'none'` are what
-  keep the deck off the IPC; no capability lists the `deck` origin. On Android the frame may
-  see `window.ipc`, where the invoke key is the only guard (Android untested in v1). Export
+  base-uri 'none'; sandbox allow-scripts`. Tauri treats registered schemes as local origins and
+  the frame can reach the web view's IPC handler, so the invoke key is what keeps the deck off
+  the IPC: Tauri's init scripts (the key, `__TAURI_INTERNALS__`) go to the main frame only, and
+  must never be injected into all frames or forwarded to the deck. The sandbox and both CSPs
+  keep it off the network, the app's origin and storage; no capability lists the `deck`
+  origin (Android untested in v1). Export
   and print of a deck ask for the deck's PDF version (`marp --pdf`) with the PDF picker. No
   video in v1.
 - **Notes:** in the app data directory, `notes/<sha256>.notes.json` (written by `write_notes`

@@ -25,15 +25,22 @@
 //!   the one current deck under a fresh random token; the `deck:` scheme
 //!   serves it to the page's sandboxed frame (see [`deck_response`]).
 //!
-//! The deck is untrusted HTML with its own scripts. It never reaches the IPC:
+//! The deck is untrusted HTML with its own scripts. What keeps it off the IPC
+//! is the invoke key: Tauri refuses an invoke without it, and Tauri's init
+//! scripts (the key and `__TAURI_INTERNALS__`) are injected into the main
+//! frame only (`for_main_frame_only: true`), so the deck's frame never holds
+//! the key. The deck frame may still see the web view's raw IPC handler (wry
+//! exposes it to every frame on iOS and macOS, and Tauri counts a URL on a
+//! registered scheme as local), so nothing here relies on the frame's origin
+//! being refused. Rule: the invoke key and `__TAURI_INTERNALS__` must never
+//! reach a frame: no init script injected into all frames (`..._for_all_frames`,
+//! `js_init_script_on_all_frames`) and nothing that forwards them to the deck.
+//! The rest keeps the deck off the network, the app's origin and its storage:
 //! the page frames it with `sandbox="allow-scripts"` (no `allow-same-origin`,
-//! so its origin is opaque and an `invoke` from it carries `Origin: null`,
-//! which Tauri refuses), Tauri's scripts and invoke key go to the main frame
-//! only, the deck's CSP has `connect-src 'none'` (no `ipc:` requests), and no
-//! capability names the deck's origin. Tauri counts a URL on a scheme the app
-//! registered as a local origin, so the sandbox is what keeps the deck from
-//! being one: the page frames it sandboxed, and the deck's CSP sandboxes the
-//! document again (`sandbox allow-scripts`) wherever it is loaded.
+//! so its origin is opaque), the deck's CSP has `connect-src 'none'` and
+//! sandboxes the document again (`sandbox allow-scripts`) wherever it is
+//! loaded, and the page's `frame-src` allows only the deck scheme. No
+//! capability names the deck's origin.
 //!
 //! The dialog, fs and sharekit plugins are still used from Rust (`DialogExt`,
 //! `FsExt`: content URIs on Android, security-scoped URLs on iOS; `ShareExt`).

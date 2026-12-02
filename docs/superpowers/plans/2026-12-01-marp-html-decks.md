@@ -253,3 +253,4 @@ e2e stand-in: `page.addInitScript` installs a minimal `window.inkslide` bridge a
 - [ ] Build and install: iPad connected, `node apps/mobile/scripts/ios-refresh.mjs run --force`.
 - [ ] A real MarpX `make single` deck: transitions animate, fragments step, Pencil latency over the frame feels like a PDF, Interact taps work, notes survive an app restart, export via the share sheet.
 - [ ] Safari Web Inspector on the frame's context: `typeof window.__TAURI_INTERNALS__ === 'undefined'`; `fetch('ipc://localhost/read_notes')` is refused by CSP.
+- [ ] From the same frame context, `window.webkit.messageHandlers.ipc.postMessage(...)` with a forged invoke body (no valid invoke key) is rejected: no command runs.

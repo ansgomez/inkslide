@@ -91,13 +91,14 @@ asynchronous URI scheme protocol `deck` (`deck://localhost/…` on iOS and macOS
   network from untrusted content.)*
 - The frame element is `<iframe sandbox="allow-scripts">`, no
   `allow-same-origin`: its origin is opaque, so even a page CSP slip would not give it the
-  app's origin, storage or IPC. The app page's CSP (both the Vite meta and
+  app's origin or storage. The app page's CSP (both the Vite meta and
   `tauri.conf.json`) gains `frame-src deck: http://deck.localhost` in the Tauri build only.
 - A Tauri capability must not list the `deck` origin: the frame gets no commands. What
-  protects the app is Tauri's origin check on IPC requests (the opaque frame sends
-  `Origin: null`) plus the frame's `connect-src 'none'` (no direct `ipc://` requests). Tests
-  check those two (a Rust test on the capability files; a manual iPad check that an `invoke`
-  attempt from the frame fails), not only that `__TAURI_INTERNALS__` is absent.
+  protects the IPC is the invoke key, which Tauri's init scripts inject into the main frame
+  only; the frame cannot read it. The invoke key and `__TAURI_INTERNALS__` must never reach a
+  frame (no all-frames init script, no forwarding to the deck). Tests check this (a Rust test
+  on the capability files; a manual iPad check that a forged `invoke` posted to the web view's
+  IPC handler from the frame is rejected), not only that `__TAURI_INTERNALS__` is absent.
 - The frame's origin is opaque, so `localStorage` throws there. Marp Notes reads it
   unguarded at startup (`lib/annotate/main.js`), which only stops Marp Notes (wanted). Whether
   Marp's bespoke code survives must be checked against a real deck (fixture: a MarpX
@@ -196,10 +197,11 @@ the deck's notes treated as Marp notes on that PDF (the existing Marp → PDF sc
 *As built:* the command is `set_deck` (takes the bytes read by `read_picked`, returns the token),
 not `open_deck`; the token is checked in the page against `/^[0-9a-f]{32}$/` and the page
 refuses a deck over 128 MB. The deck's CSP ends in `sandbox allow-scripts`, so the document stays
-opaque wherever it is loaded. Tauri treats registered schemes as local origins, so the claim
-above that its origin check refuses the frame does not hold: the frame's opacity (iframe sandbox
-and CSP sandbox) and `connect-src 'none'` are what keep it off the IPC. On Android the frame may
-see `window.ipc`, so the invoke key is the only guard there; Android is untested in v1. On
+opaque wherever it is loaded. Tauri treats registered schemes as local origins and wry exposes
+the IPC handler to every frame on iOS and macOS, so the claim above that Tauri's origin check
+refuses the frame does not hold: the frame can post to the handler, and the invoke key, injected
+into the main frame only, is what keeps it off the IPC (on every platform; Android is untested
+in v1). The sandbox and both CSPs keep the deck off the network, the app's origin and storage. On
 WebKit, taps on deck buttons inside Marp's scaled `foreignObject` may not register in Interact
 mode (to verify on the iPad). Importing PDF (version 3) notes onto a deck is not supported
 (ROADMAP). Export asks `adapter.openPdf()` for the PDF, refuses a different page count

@@ -210,11 +210,16 @@ file's SHA-256 like the notes of a PDF.
   `frame-src deck: http://deck.localhost` in the Tauri build only (Vite meta tag and
   `tauri.conf.json`). The `sandbox allow-scripts` in the deck's own CSP keeps the document
   opaque wherever it is loaded, also without the frame's attribute.
-- **Why the deck cannot reach the IPC:** Tauri treats registered URI schemes as local origins,
-  so the `deck` origin is not refused by origin alone. What keeps the deck off the IPC is that
-  its origin is opaque (iframe sandbox and CSP sandbox) and that `connect-src 'none'` stops
-  direct `ipc://` requests; no capability lists the `deck` origin. On Android the frame may
-  still see `window.ipc`, so the invoke key is then the only guard. Android is untested in v1.
+- **Why the deck cannot reach the IPC:** the invoke key. Tauri treats registered URI schemes
+  as local origins, and wry exposes the web view's IPC handler to every frame on iOS and macOS
+  (on Android the frame may see `window.ipc`), so the frame can post to it; Tauri then rejects
+  any invoke without the key. Tauri's init scripts (the key and `__TAURI_INTERNALS__`) are
+  injected into the main frame only, so the deck's frame never holds it. **Rule:** the invoke
+  key and `__TAURI_INTERNALS__` must never reach a frame: no init script injected into all
+  frames, nothing that forwards them to the deck. The sandbox (opaque origin), the deck's CSP
+  (`connect-src 'none'`, `sandbox allow-scripts`) and the page's `frame-src` keep the deck off
+  the network, the app's origin and its storage; no capability lists the `deck` origin.
+  Android is untested in v1.
 - **Helper** (`apps/web/src/deck/helper.js`): inserted by the scheme handler (the dev and test
   server insert the same file). It talks to the page only through `postMessage` and checks
   that messages come from `window.parent`; the page checks `event.source` and parses every
