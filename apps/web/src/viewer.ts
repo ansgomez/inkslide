@@ -1148,11 +1148,29 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
     ],
   }));
 
-  /** The export of a session's PDF with its notes, and the file name for it. */
-  async function annotatedPdf(ses: Session): Promise<{ bytes: Uint8Array; warnings: string[]; name: string }> {
+  /**
+   * The export of a session's PDF with its notes, and the file name for it; null if the
+   * user cancelled. A deck has no PDF of its own: the user picks its PDF version (marp --pdf),
+   * and the notes (Marp notes) are scaled onto it.
+   */
+  async function annotatedPdf(ses: Session): Promise<{ bytes: Uint8Array; warnings: string[]; name: string } | null> {
     ses.app.input.cancel();
-    const { bytes, warnings } = await buildAnnotatedPdf(ses.file.bytes, ses.doc.toJSON());
-    return { bytes, warnings, name: ses.file.name.replace(/\.pdf$/i, '') + '-notes.pdf' };
+    if (!ses.deck) {
+      const { bytes, warnings } = await buildAnnotatedPdf(ses.file.bytes, ses.doc.toJSON());
+      return { bytes, warnings, name: ses.file.name.replace(/\.pdf$/i, '') + '-notes.pdf' };
+    }
+    banner('Pick the PDF version of this deck (marp --pdf) to export onto.');
+    const pdf = await adapter.openPdf();
+    if (!pdf) return null;
+    const slides = ses.doc.deck.slides;
+    const probe = await openPdfDoc(pdf.bytes);
+    const pages = probe.numPages;
+    void probe.destroy();
+    if (pages !== slides) {
+      throw new Error(`The PDF has ${pages} pages, the deck ${slides} slides. Export the deck as PDF again (marp --pdf) and pick that.`);
+    }
+    const { bytes, warnings } = await buildAnnotatedPdf(pdf.bytes, ses.doc.toJSON());
+    return { bytes, warnings, name: ses.file.name.replace(/\.html?$/i, '') + '-notes.pdf' };
   }
 
   const viewer: Viewer = {
@@ -1220,7 +1238,9 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
       if (!s) return;
       const ses = s;
       try {
-        const { bytes, warnings, name } = await annotatedPdf(ses);
+        const out = await annotatedPdf(ses);
+        if (!out) return;
+        const { bytes, warnings, name } = out;
         if (!(await adapter.exportPdf(bytes, name))) return;
         if (warnings.length) banner(`Exported ${name}, with problems:\n${warnings.join('\n')}`, 'warn');
         else banner(`Exported ${name}`);
@@ -1235,7 +1255,9 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
       printing = true;
       ses.app.refresh();
       try {
-        const { bytes, warnings, name } = await annotatedPdf(ses);
+        const out = await annotatedPdf(ses);
+        if (!out) return;
+        const { bytes, warnings, name } = out;
         if (adapter.print) {
           if (!(await adapter.print(bytes, name))) return;
         } else {

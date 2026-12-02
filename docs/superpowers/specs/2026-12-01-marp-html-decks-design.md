@@ -1,6 +1,6 @@
 # Marp HTML decks in Inkslide (iPad) — design
 
-Status: draft for approval (builder check done) · 2026-12-01 · branch `feat/marp-html-decks`
+Status: built (v1) · 2026-12-01 · branch `feat/marp-html-decks`. Where the build differs from the text below, the notes marked *As built* say so.
 
 ## Why
 
@@ -192,6 +192,20 @@ Export on a deck asks for its PDF (picker, `Kind::Pdf`), checks the page count a
 slide count (refuses with a plain message if different), and calls `@inkslide/export` with
 the deck's notes treated as Marp notes on that PDF (the existing Marp → PDF scaling, usually
 0.75). The result goes through the share sheet as today.
+
+*As built:* the command is `set_deck` (takes the bytes read by `read_picked`, returns the token),
+not `open_deck`; the token is checked in the page against `/^[0-9a-f]{32}$/` and the page
+refuses a deck over 128 MB. The deck's CSP ends in `sandbox allow-scripts`, so the document stays
+opaque wherever it is loaded. Tauri treats registered schemes as local origins, so the claim
+above that its origin check refuses the frame does not hold: the frame's opacity (iframe sandbox
+and CSP sandbox) and `connect-src 'none'` are what keep it off the IPC. On Android the frame may
+see `window.ipc`, so the invoke key is the only guard there; Android is untested in v1. On
+WebKit, taps on deck buttons inside Marp's scaled `foreignObject` may not register in Interact
+mode (to verify on the iPad). Importing PDF (version 3) notes onto a deck is not supported
+(ROADMAP). Export asks `adapter.openPdf()` for the PDF, refuses a different page count
+("The PDF has N pages, the deck M slides. Export the deck as PDF again (marp --pdf) and pick
+that.") and names the result `<deck name>-notes.pdf`; print uses the same path. Next: folder
+import with videos, deck library.
 
 ## Testing
 

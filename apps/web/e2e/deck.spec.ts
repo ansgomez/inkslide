@@ -7,8 +7,9 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
+import { decodePDFRawStream, PDFArray, PDFDocument, PDFRawStream, PDFRef } from 'pdf-lib';
 import { serveDeck } from './deck-fixture';
-import { expectCounter, fileItem, firePointers, openPdf, pageBox, penStroke, penStrokes } from './helpers';
+import { expectCounter, fileItem, FIXTURE, firePointers, openPdf, pageBox, penStroke, penStrokes } from './helpers';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const read = (...p: string[]): string => readFileSync(join(here, ...p), 'utf8');
@@ -55,6 +56,9 @@ interface Stub {
   notes: Record<string, string>;
   /** URL and name of the next openDeck(). */
   deck: { url: string; name: string };
+  /** What openPdf() returns (bytes), else the file chooser; the bytes exportPdf() got. */
+  pdf: number[] | null;
+  exported: { bytes: number[]; name: string } | null;
 }
 
 /** Page errors of the test (BENIGN filtered), checked after each test. */
@@ -66,7 +70,7 @@ async function setup(page: Page, init: Init = { notes: {} }): Promise<string[]> 
   errors = [];
   page.on('pageerror', e => { if (!BENIGN.test(e.message)) errors.push(e.message); });
   await page.addInitScript(([init, sha, url]) => {
-    const st: Stub = { notes: { ...init.notes }, deck: { url, name: 'deck.html' } };
+    const st: Stub = { notes: { ...init.notes }, deck: { url, name: 'deck.html' }, pdf: null, exported: null };
     (window as unknown as { stub: Stub }).stub = st;
     const pick = (): Promise<{ path: null; name: string; bytes: Uint8Array } | null> => new Promise(resolve => {
       // A file input, so Playwright's file chooser (openPdf helper) works through the bridge.
@@ -84,12 +88,12 @@ async function setup(page: Page, init: Init = { notes: {} }): Promise<string[]> 
     (window as unknown as { inkslide: unknown }).inkslide = {
       platform: 'electron',
       initialPath: async () => null,
-      openPdf: pick,
+      openPdf: async () => (st.pdf ? { path: null, name: 'deck.pdf', bytes: new Uint8Array(st.pdf) } : pick()),
       openDeck: async () => ({ kind: 'deck', path: null, name: st.deck.name, bytes: new Uint8Array(), sha256: sha, url: st.deck.url }),
       readNotes: async (_f: unknown, key: string) => st.notes[key] ?? null,
       writeNotes: async (_f: unknown, text: string, key: string) => { st.notes[key] = text; },
       confirm: async () => true,
-      exportPdf: async () => false,
+      exportPdf: async (bytes: Uint8Array, name: string) => { st.exported = { bytes: [...bytes], name }; return true; },
       print: async () => false,
       importNotes: async () => (init.importText ? { name: 'notes.json', text: init.importText } : null),
       onOpenRequest: () => () => {},
@@ -394,4 +398,49 @@ test('interact is hidden for PDFs', async ({ page }) => {
   await openPdf(page, DECK_PDF);
   await expectCounter(page, '1 / 4');
   await expect(page.locator('.ann-bar [data-id="interact"]:visible')).toHaveCount(0);
+});
+
+/** The operators (tokens of the content stream) of page `i` of a PDF. */
+async function operators(bytes: Uint8Array, i: number): Promise<number> {
+  const doc = await PDFDocument.load(bytes);
+  const contents = doc.getPage(i).node.Contents();
+  const refs = contents instanceof PDFArray ? contents.asArray() : [contents];
+  let n = 0;
+  for (const r of refs) {
+    const stream = r instanceof PDFRef ? doc.context.lookup(r) : r;
+    if (stream instanceof PDFRawStream) n += Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1').split(/\s+/).length;
+  }
+  return n;
+}
+
+const exported = (page: Page) => page.evaluate(() => (window as unknown as { stub: Stub }).stub.exported);
+const offerPdf = (page: Page, file: string) =>
+  page.evaluate(bytes => { (window as unknown as { stub: Stub }).stub.pdf = bytes; }, [...readFileSync(file)]);
+
+test('exports onto the deck PDF', async ({ page }) => {
+  await setup(page);
+  await offerPdf(page, DECK_PDF);
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  await penStroke(page, [0.2, 0.3], [0.6, 0.5]);
+  await expect(penStrokes(page)).toHaveCount(1);
+  await (await fileItem(page, 'pdf')).click();
+  await expect.poll(() => exported(page)).not.toBeNull();
+  const out = (await exported(page))!;
+  expect(out.name).toBe('deck-notes.pdf');
+  const bytes = new Uint8Array(out.bytes);
+  expect((await PDFDocument.load(bytes)).getPageCount()).toBe(4);
+  const original = new Uint8Array(readFileSync(DECK_PDF));
+  expect(await operators(bytes, 0)).toBeGreaterThan(await operators(original, 0));
+  expect(await operators(bytes, 1)).toBe(await operators(original, 1));
+});
+
+test('refuses a PDF with another page count', async ({ page }) => {
+  await setup(page);
+  await offerPdf(page, FIXTURE);
+  await openDeck(page);
+  await expectCounter(page, '1 / 4');
+  await (await fileItem(page, 'pdf')).click();
+  await expect(page.locator('.ann-banner-error')).toContainText('the deck 4 slides');
+  expect(await exported(page)).toBeNull();
 });
