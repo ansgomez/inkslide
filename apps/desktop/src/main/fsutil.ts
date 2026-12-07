@@ -160,7 +160,9 @@ async function readHandle(fh: FileHandle, name: string, maxBytes: number, st?: S
  * RefusedLinkError without opening the target. The link is resolved once;
  * the file checked is then opened without following links (O_NOFOLLOW where
  * the OS has it) and read through that handle only if it is still the same
- * file (device and inode), so a link swapped in meanwhile is not read. Only
+ * file (device and inode), so a link swapped in meanwhile is not read. (A regular
+ * file deleted and recreated at the checked path may get the same inode number on
+ * Linux and is then read; it is still the path `follow` allowed.) Only
  * a regular file of at most `maxBytes` is read (readHandle).
  */
 export async function readFileChecked(file: string, follow: FollowLink = () => true, maxBytes = MAX_TEXT_BYTES): Promise<Buffer | null> {

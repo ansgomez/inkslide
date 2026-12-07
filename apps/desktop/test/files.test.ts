@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { canWriteIn, MAX_TEXT_BYTES, readFileChecked, readFileLimited, RefusedLinkError, renameRetrying, sameFile, writeExport, writeFileAtomic } from '../src/main/fsutil';
@@ -123,12 +123,14 @@ describe('readFileChecked', () => {
     const target = join(dir, 'deck.pdf.notes.json');
     writeFileSync(target, 'checked');
     symlinkSync(target, join(dir, 'side.json'));
-    // Between the check and the open: the checked file is replaced by another one.
-    const swapFile = () => { rmSync(target); writeFileSync(target, 'swapped'); return true; };
+    // Between the check and the open: the checked file is replaced by another one. The old
+    // file is moved aside, not deleted: Linux file systems hand a freed inode number straight
+    // to the next new file, and a new file with the old device and inode cannot be told apart.
+    const swapFile = () => { renameSync(target, `${target}.old`); writeFileSync(target, 'swapped'); return true; };
     await expect(readFileChecked(join(dir, 'side.json'), swapFile)).rejects.toThrow(/changed while it was read/);
     // ... or by a link to a secret: not followed (O_NOFOLLOW).
     writeFileSync(join(dir, 'secret'), 'secret');
-    const swapLink = () => { rmSync(target); symlinkSync(join(dir, 'secret'), target); return true; };
+    const swapLink = () => { renameSync(target, `${target}.old2`); symlinkSync(join(dir, 'secret'), target); return true; };
     const r = await readFileChecked(join(dir, 'side.json'), swapLink).then(b => b?.toString(), (e: Error) => e.message);
     expect(r).not.toBe('secret');
   });
