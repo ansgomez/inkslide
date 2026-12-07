@@ -194,8 +194,9 @@ export function dockItems(app: Pick<ToolbarHost, 'refresh'>): ToolbarItem[] {
 
 registerGroup('mode', app => ({
   id: 'mode', label: 'Annotate', items: [{
-    id: 'toggle', title: 'Annotate mode (A)',
-    icon: () => (app.enabled ? 'close' : 'annotate'),
+    // The same pen icon on and off (shown active when on): an X here read as "close the file".
+    id: 'toggle', title: () => (app.enabled ? 'Annotate mode is on (A): tap to stop annotating' : 'Annotate mode (A)'),
+    icon: 'annotate',
     onClick: () => app.toggle(),
     active: () => app.enabled,
   },

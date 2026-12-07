@@ -18,6 +18,9 @@ pen. Your ink is saved automatically in a separate notes file; the PDF is never 
   itself (they may ask for permission to read it again); other browsers (Safari, Firefox)
   keep a copy of the PDF in the site's storage, up to 250 MB together, the oldest first to go.
 
+**Close file** in the ⋯ menu (desktop: File → Close File, Ctrl/Cmd+Shift+W) saves the notes
+and goes back to the start page, to open another PDF from there.
+
 A PDF can have at most 100,000 pages; a larger one is not opened, and a message says so.
 
 ### Installing as an app (iPad, Chrome, Edge)
