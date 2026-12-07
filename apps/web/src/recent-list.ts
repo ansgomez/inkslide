@@ -190,7 +190,9 @@ export async function mountRecentList(empty: HTMLElement, host: RecentListHost):
     section.hidden = entries.length === 0;
   }
 
-  // Once a PDF is open the start screen is gone for good: no need to keep the list fresh.
+  // Kept fresh only while the start screen shows; when it shows again (Close file), refresh.
   source.onChange?.(() => { if (!empty.hidden) void refresh(); });
-  await refresh();
+  new MutationObserver(() => { if (!empty.hidden) void refresh(); })
+    .observe(empty, { attributes: true, attributeFilter: ['hidden'] });
+  if (!empty.hidden) await refresh();
 }

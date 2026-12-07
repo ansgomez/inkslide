@@ -157,6 +157,11 @@ export interface Viewer {
   openDeck(): Promise<void>;
   /** Open a dropped / picked File. */
   openFile(file: File): Promise<void>;
+  /**
+   * Close the open document and show the start screen again: the notes are written
+   * first (if that fails, the user decides). True if it was closed.
+   */
+  close(): Promise<boolean>;
   /** Show a page ("p3", "s3", a blank page id). */
   show(pageId: string): void;
   /** Show source page n (clamped). */
@@ -1138,6 +1143,8 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
       { id: 'open', title: 'Open PDF (Ctrl/Cmd+O)', icon: 'open', onClick: () => void viewer.openFrom(), menu: true, label: 'Open PDF…' },
       { id: 'open-deck', title: 'Open a Marp HTML deck', icon: 'open', onClick: () => void viewer.openDeck(),
         menu: true, label: 'Open Marp deck…', hidden: () => !adapter.openDeck },
+      { id: 'close', title: 'Close this file (saves the notes) and go back to the start screen', icon: 'close',
+        onClick: () => void viewer.close(), menu: true, label: 'Close file' },
       {
         id: 'save', icon: 'save', onClick: () => void viewer.save(),
         title: () => ({
@@ -1227,6 +1234,18 @@ export function createViewer(els: ViewerElements, adapter: AppAdapter, mirror: V
         return;
       }
       await open(pdf);
+    },
+
+    async close() {
+      if (!s || opening) return false;
+      if (!(await viewer.saveOrAsk('The notes could not be saved. Close anyway and lose the unsaved notes?'))) return false;
+      if (!s) return true; // closed meanwhile
+      if (presenterMode?.on) presenterMode.toggle(); // the audience window would keep the old page
+      closeSession();
+      stage.hidden = true;
+      els.empty.hidden = false;
+      document.body.classList.remove('has-doc');
+      return true;
     },
 
     show,

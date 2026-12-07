@@ -64,6 +64,7 @@ export function menuTemplate(a: MenuActions, { isMac, dev }: MenuOptions): MenuI
       submenu: [
         { label: '&Open…', accelerator: 'CmdOrCtrl+O', click: () => a.open() },
         { label: 'Open &Recent', submenu: recentItems },
+        { label: '&Close File', accelerator: 'CmdOrCtrl+Shift+W', click: () => a.command('close-file') },
         { type: 'separator' },
         { label: '&Import Notes…', click: () => a.command('import-notes') },
         { label: '&Export Annotated PDF…', accelerator: 'CmdOrCtrl+E', click: () => a.command('export') },

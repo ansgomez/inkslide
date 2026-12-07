@@ -53,7 +53,9 @@ The browser app, building from source and the iPad and Android shells are covere
 ## Usage
 
 Open a PDF with **Open PDF…** (Ctrl+O), by dropping it on the window, or with "Open With" in
-the file manager. It opens ready to write on.
+the file manager. It opens ready to write on. **Close file** in the ⋯ menu saves the notes and
+goes back to the start page. The pen button on the toolbar switches annotate mode on and off
+(highlighted while on).
 
 | Key | Action |
 |---|---|

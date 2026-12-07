@@ -13,7 +13,7 @@ import type { PdfFile, PlatformAdapter } from '@inkslide/annotate/io';
 import type { PresenterMessage } from '@inkslide/annotate/presenter';
 
 /** Commands from the native menu that the front end carries out. */
-export type MenuCommand = 'export' | 'import-notes' | 'print' | 'revert-backup';
+export type MenuCommand = 'export' | 'import-notes' | 'print' | 'revert-backup' | 'close-file';
 
 /** A recent file as the start screen lists it. */
 export interface RecentFileInfo {

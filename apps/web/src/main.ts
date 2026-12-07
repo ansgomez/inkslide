@@ -93,6 +93,7 @@ if (window.inkslide) {
     else if (command === 'import-notes') void viewer.importNotes();
     else if (command === 'print') void viewer.print();
     else if (command === 'revert-backup') void viewer.revertToBackup();
+    else if (command === 'close-file') void viewer.close();
   });
 }
 
@@ -106,9 +107,9 @@ void (async () => {
   } catch (e) {
     banner(`Could not open the file: ${(e as Error).message || e}`, 'error');
   }
-  // Desktop: the recent files on the start screen, only if it is still shown
-  // (reading their notes is wasted work when a PDF was opened at start).
-  if (window.inkslide && !viewer.session) {
+  // Desktop: the recent files on the start screen (read when it is shown: at once,
+  // or after Close file if a PDF was opened at start).
+  if (window.inkslide) {
     void mountRecentList($('.ink-empty'), { source: desktopRecentSource(window.inkslide), open: file => viewer.open(file) });
   }
 })();
