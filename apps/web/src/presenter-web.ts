@@ -26,7 +26,8 @@
  * cached): still its own, or free and taken again, it says ready; held by
  * another tab, this tab moves to a new id and leaves that tab its window.
  * Where there are no Web Locks, the link's probe finds duplicates instead.
- * Until the id is settled (a few ms after load) F5 does nothing.
+ * Until the id is settled (a few ms after load; in a duplicated tab, after
+ * RETAKE_TRIES waits of RETAKE_MS) F5 does nothing.
  *
  * Not used in the desktop app (its bridge and menu do this) nor on Tauri
  * (phones and tablets have no second window): main.ts decides.
