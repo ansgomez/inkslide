@@ -28,7 +28,8 @@
  * prints page images like the browser.
  */
 import type { PdfFile, PlatformAdapter } from '@inkslide/annotate';
-import { NOTES_SUFFIX } from '@inkslide/annotate/io';
+import type { DeckFile } from '@inkslide/annotate/io';
+import { NOTES_SUFFIX, sha256Hex } from '@inkslide/annotate/io';
 import { safeFileName } from './opfs';
 
 export interface TauriAdapter extends PlatformAdapter {
@@ -107,6 +108,9 @@ export function base64(bytes: Uint8Array): string {
  */
 export const MAX_FILE_BYTES = 256 * 1024 * 1024;
 
+/** Max. size of a Marp HTML deck: MAX_DECK_BYTES of lib.rs. */
+export const MAX_DECK_BYTES = 128 * 1024 * 1024;
+
 /**
  * Max. UTF-8 bytes of a notes file: MAX_NOTES_BYTES of lib.rs, where
  * write_notes refuses more and read_notes and read_picked (an imported notes
@@ -162,7 +166,7 @@ export function createTauriAdapter(os: MobileOs = mobileOs()): TauriAdapter {
   let lastShared: string | null = null;
 
   /** Pick one file (pick_file); its path or URI, null if cancelled. */
-  async function pick(kind: 'pdf' | 'notes'): Promise<string | null> {
+  async function pick(kind: 'pdf' | 'notes' | 'deck'): Promise<string | null> {
     const [, { invoke }] = await use();
     return orCancel(invoke<string | null>('pick_file', { kind }), null);
   }
@@ -210,6 +214,22 @@ export function createTauriAdapter(os: MobileOs = mobileOs()): TauriAdapter {
       const path = given || (await pick('pdf'));
       if (!path) return null;
       return { path: null, name: nameFromPath(path, 'document.pdf'), bytes: await readPicked(path) };
+    },
+
+    async openDeck(): Promise<DeckFile | null> {
+      const path = await pick('deck');
+      if (!path) return null;
+      const bytes = await readPicked(path);
+      if (bytes.length > MAX_DECK_BYTES) throw new Error(`This deck is too large (${Math.ceil(bytes.length / 2 ** 20)} MB; at most ${MAX_DECK_BYTES / 2 ** 20} MB).`);
+      const name = nameFromPath(path, 'deck.html');
+      const sha256 = await sha256Hex(bytes);
+      const [, { invoke }] = await use();
+      const token = await invoke<string>('set_deck', ...fileArgs(os, bytes, name));
+      if (!/^[0-9a-f]{32}$/.test(token)) throw new Error('invalid deck token');
+      // Android and Windows serve a custom scheme as http://<scheme>.localhost.
+      const http = os === 'android' || /Windows/i.test(navigator.userAgent);
+      const url = `${http ? 'http://deck.localhost' : 'deck://localhost'}/${token}/index.html`;
+      return { kind: 'deck', path: null, name, bytes: new Uint8Array(), url, sha256 };
     },
 
     async readNotes(pdf, sha256) {

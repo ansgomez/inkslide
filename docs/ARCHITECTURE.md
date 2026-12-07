@@ -108,6 +108,7 @@ The front end never touches files itself. It talks to a `PlatformAdapter`
 | `opened(pdf, info)` | tracks the open PDF (Revert to Backup); hash and page count for the recent files | recent files | – |
 | `recentFiles()`, `removeRecent(path)` | recent files on the start screen (existing files, size, pages with notes) | – (`recent` in the web adapter) | – |
 | `readBackup`, `revertToBackup`, `keepUnreadableNotes` | backup in app storage, made by `writeNotes`; copy of an unreadable notes file; off in the File menu | backup and unreadable copy in OPFS; no switch | – |
+| `openDeck()` (optional) | – | – | `pick_file` (kind `deck`), `read_picked`, then `set_deck`: the deck's `deck://` URL (see *Marp HTML decks*) |
 | `onPresenter`, `presenterSend`, `onAudience` (bridge only) | presenter mode: messages to the audience window, relayed and checked by main | – | – |
 
 `apps/web/src/platform/index.ts` picks the adapter: `window.inkslide` if the preload put it
@@ -182,6 +183,64 @@ that shows its host and whole URL (`confirmLinks`; one question at a time, links
 characters dropped): the page cannot prove a click, and a compromised page could otherwise
 send data out in a URL. The front end has no links of its own today. In the audience and
 print windows links are only refused.
+
+## Marp HTML decks
+
+The Tauri builds (iPad; Android untested) also open a single-file Marp HTML deck (`marp --html`).
+A session shows either a PDF or a deck (`Session.pdf` / `Session.deck` in `apps/web/src/viewer.ts`);
+the ink stack, tools, gestures, undo, blank pages and autosave are the same. Notes are `marp-notes`
+(version 1 unless they hold images), with slide pages `s<n>` (`slideIdOf`), stored by the deck
+file's SHA-256 like the notes of a PDF.
+
+- **Serving:** a frame cannot be a `blob:` or `srcdoc` document (it would inherit the page's CSP
+  and Marp's inline scripts would not run), so the shell registers an asynchronous URI scheme
+  `deck` (`deck://localhost/<token>/index.html`; `http://deck.localhost/…` on Android and
+  Windows). `openDeck` in the Tauri adapter picks the file (`pick_file`, `Kind::Deck`, `.html`
+  or `.htm`), reads it with `read_picked` and hands it to `set_deck`, which keeps it in memory
+  as the one current deck under a fresh random token (32 hex characters; the adapter checks the
+  token against `/^[0-9a-f]{32}$/`). Limit 128 MB, also checked in the page. Only
+  `GET /<token>/index.html` of the current deck is served, with the helper script inserted
+  before `</body>`; any other path, token or method is a 404. Nothing is written.
+- **CSP of the deck:** `default-src 'none'; script-src 'unsafe-inline'; style-src
+  'unsafe-inline' data:; img-src data: blob:; media-src data: blob:; font-src data:;
+  connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; sandbox
+  allow-scripts`. No network: web fonts and images from the web do not load.
+- **The frame:** `<iframe class="ink-deck" sandbox="allow-scripts">` (no `allow-same-origin`),
+  under the ink layer (`.ink-page`: frame, `svg.ann-page`, live canvas). The page's CSP gains
+  `frame-src deck: http://deck.localhost` in the Tauri build only (Vite meta tag and
+  `tauri.conf.json`). The `sandbox allow-scripts` in the deck's own CSP keeps the document
+  opaque wherever it is loaded, also without the frame's attribute.
+- **Why the deck cannot reach the IPC:** the invoke key. Tauri treats registered URI schemes
+  as local origins, and wry exposes the web view's IPC handler to every frame on iOS and macOS
+  (on Android the frame may see `window.ipc`), so the frame can post to it; Tauri then rejects
+  any invoke without the key. Tauri's init scripts (the key and `__TAURI_INTERNALS__`) are
+  injected into the main frame only, so the deck's frame never holds it. **Rule:** the invoke
+  key and `__TAURI_INTERNALS__` must never reach a frame: no init script injected into all
+  frames, nothing that forwards them to the deck. The sandbox (opaque origin), the deck's CSP
+  (`connect-src 'none'`, `sandbox allow-scripts`) and the page's `frame-src` keep the deck off
+  the network, the app's origin and its storage; no capability lists the `deck` origin.
+  Android is untested in v1.
+- **Helper** (`apps/web/src/deck/helper.js`): inserted by the scheme handler (the dev and test
+  server insert the same file). It talks to the page only through `postMessage` and checks
+  that messages come from `window.parent`; the page checks `event.source` and parses every
+  message with `parseDeckMessage` (`deck/messages.ts`). It reports `ready` (slides, size,
+  title, fragments per slide) and `at` (slide, fragment) and takes `go`, `step` and `pause`.
+  It hides Marp's controls and a Marp Notes toolbar if the deck has one.
+- **Source** (`deck/source.ts`, `DeckSource`): owns the frame and the channel. Page order is
+  slide n with its fragments, its blank pages, slide n+1. After a `go` the viewer reconciles
+  with the deck when its time is up (`DECK_GO_MS`), waiting for pen-up, so ink goes where the
+  frame is.
+- **Interact** (key I): the ink layer lets pointer input through, so taps reach the deck.
+  Touches over the frame never reach the page, so pinch, pan and swipe do nothing there. On
+  WebKit, taps on deck buttons inside Marp's scaled `foreignObject` may not register (to
+  verify on the iPad).
+- **Export and print:** a deck has no PDF of its own. `annotatedPdf` asks for its PDF
+  version (`marp --pdf`) with `adapter.openPdf()`, refuses one whose page count differs from
+  the slide count, and draws the notes onto it; `io.loadNotes` scales the Marp notes to the
+  PDF pages (`scaleV1ToPdf`). The file is `<deck name>-notes.pdf`. Print uses the same path.
+- **Not in v1:** video (the frame has no network and `make single` inlines only images),
+  decks with separate asset files, presenter mode and the Snapshot tool on slides, decks in the
+  browser and Electron builds, and importing PDF (version 3) notes onto a deck.
 
 ## Presenter mode
 
@@ -513,6 +572,8 @@ and bad pages are reported as warnings. For each page in reading order it:
   pen; images are image XObjects (`embedPng` / `embedJpg`, each distinct image once) below
   all ink;
 - leaves the existing content streams alone (only wrapped in `q/Q`), so text stays selectable.
+
+For a Marp deck the export runs on the deck's PDF version, which the user picks (see *Marp HTML decks*).
 
 An encrypted PDF (usually an owner password against changes, which PDF.js still displays) is
 refused with a plain message: pdf-lib cannot decrypt it.

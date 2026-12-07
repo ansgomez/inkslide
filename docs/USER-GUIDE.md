@@ -38,6 +38,22 @@ updated first, a message offers **Reload**.
 Before another PDF opens, the notes of the open one are saved. A PDF you open while another
 is still loading opens right after it.
 
+## Opening a Marp deck (iPad)
+
+On the iPad (the Tauri app) **Open Marp deck…** on the start page, or in the ⋯ menu, opens a
+single-file Marp HTML deck (`marp --html`, for example `make single`). The deck runs as it
+does in a browser, with its transitions and animations, and you write on it with the same
+tools as on a PDF. Notes are kept per slide, next to the notes of your PDFs.
+
+- → and ← (or swipe) step through the slide's fragments first, then go to the next slide;
+  the counter shows `· 2/4` while a slide has fragments. Blank pages go after a slide.
+- **Interact** (hand icon, key I) lets taps reach the deck, for links and buttons. Pinch,
+  pan and swipe do nothing over the slide then. Choose any ink tool to write again.
+- The deck has no network: fonts and images from the web do not load, and there is no video
+  in this version. The Snapshot tool works on blank pages only.
+- Notes saved by Marp Notes in a browser can be imported. Notes made on a deck's PDF cannot
+  be imported into the deck.
+
 ## Annotate mode
 
 A PDF opens in annotate mode, ready to write on. **A** (or the first toolbar button) switches
@@ -325,6 +341,11 @@ file is saved through a save dialog where the browser has one; on an iPad (or an
 device) the share sheet opens, where **Save to Files** stores it; otherwise it is downloaded.
 If the export took a while, tap **Save or share…** in the message that appears.
 
+For a Marp deck, Inkslide first asks you to pick the PDF version of the deck (`marp --pdf`) and
+draws the notes onto it. The PDF must have as many pages as the deck has slides; otherwise
+export the deck as PDF again and pick that. The file is named `<deck name>-notes.pdf`.
+Cancelling the picker cancels the export.
+
 A PDF protected against changes by its author (encrypted with an owner password) opens and
 can be annotated, but cannot be exported or printed with the notes: save an unprotected copy
 first, for example with `qpdf --decrypt in.pdf out.pdf`.
@@ -336,7 +357,7 @@ PDF pages with your ink and the blank pages. On the desktop the system print dia
 annotated PDF itself, so text and ink stay sharp and every page keeps its size. In the browser
 the pages are printed as images at 200 dpi (Safari cannot print a PDF from a web page
 reliably); each page gets its own paper size where the browser supports it (Chrome, Edge,
-Safari 18.2 and later).
+Safari 18.2 and later). On a deck, print asks for the deck's PDF version as the export does.
 
 ## Crash reports (desktop)
 

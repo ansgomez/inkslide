@@ -8,7 +8,7 @@ smoke test.
 | Path | Role |
 |---|---|
 | `src-tauri/tauri.conf.json` | App id `io.github.ansgomez.inkslide`, frontend `../../web/dist` (dev: `http://localhost:5173`), CSP, icons, iOS 17+ / Android 8+ (API 26); Tauri's own file drop is off, so drops reach the page as in the browser. |
-| `src-tauri/capabilities/default.json` | All platforms: message (confirm) dialogs and the app commands `pick_file`, `read_picked`, `read_notes`, `write_notes` and `save_pdf`. No fs plugin permission and no open or save dialog command (see *File access* below). |
+| `src-tauri/capabilities/default.json` | All platforms: message (confirm) dialogs and the app commands `pick_file`, `read_picked`, `set_deck`, `read_notes`, `write_notes` and `save_pdf`. No fs plugin permission and no open or save dialog command (see *File access* below). |
 | `src-tauri/capabilities/share-ios.json`, `share-android.json` | The app commands `write_share_file`, `share_pdf` and `remove_share_file`. No sharekit permission: its own command shares any file URL. |
 | `src-tauri/src/lib.rs` | The app: plugins dialog, fs, sharekit (all three used from Rust only), and the commands that do every file access (see *File access* below). `main.rs` runs it on the desktop. |
 | `src-tauri/build.rs` | Lists the app commands, so each gets an `allow-<command>` permission that a capability must grant. |
@@ -22,6 +22,23 @@ smoke test.
 - **Open:** the system picker (`pick_file`). iPadOS hands over a copy in the app's inbox or a
   security-scoped URL, Android a `content://` URI; `read_picked` reads both. Android does not always tell the file
   name; then the PDF is called `document.pdf` (its title comes from the PDF when it has one).
+- **Marp decks:** `pick_file` with kind `deck` (`.html`, `.htm`, up to 128 MB), `read_picked`,
+  then `set_deck`: the shell keeps the deck in memory as the one current deck under a fresh
+  random token and returns the token (nothing is written). The `deck:` URI scheme
+  (`deck://localhost/<token>/index.html`, `http://deck.localhost/…` on Android) serves it with
+  the helper script inserted, and only that path, to the page's `<iframe sandbox="allow-scripts">`.
+  Two CSPs: the page's (Vite meta tag and `tauri.conf.json`) gains `frame-src deck:
+  http://deck.localhost`; the deck's own (header of the scheme response) is `default-src 'none';
+  script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; img-src data: blob:; media-src
+  data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; form-action 'none';
+  base-uri 'none'; sandbox allow-scripts`. Tauri treats registered schemes as local origins and
+  the frame can reach the web view's IPC handler, so the invoke key is what keeps the deck off
+  the IPC: Tauri's init scripts (the key, `__TAURI_INTERNALS__`) go to the main frame only, and
+  must never be injected into all frames or forwarded to the deck. The sandbox and both CSPs
+  keep it off the network, the app's origin and storage; no capability lists the `deck`
+  origin (Android untested in v1). Export
+  and print of a deck ask for the deck's PDF version (`marp --pdf`) with the PDF picker. No
+  video in v1.
 - **Notes:** in the app data directory, `notes/<sha256>.notes.json` (written by `write_notes`
   to a uniquely named `.tmp` file, flushed to disk, then renamed, and the folder flushed), not
   as a sidecar. Files from the iPad Files app are security-scoped copies or
@@ -228,6 +245,9 @@ check on the devices:
   packages), the icons, the minimum versions (iOS 17, Android API 26).
 - Opening PDFs from the picker: iPad Files (local, iCloud Drive, other providers), Android
   Downloads, Drive; large PDFs over the IPC; the file names.
+- Marp decks: a real MarpX deck with transitions and fragments; Pencil latency over the frame;
+  an `invoke` attempt from inside the deck fails; taps on deck buttons in Interact mode
+  (WebKit may not register taps inside Marp's scaled `foreignObject`); export onto the PDF.
 - Notes written and read again after restarting the app; app data kept across updates.
 - Export: iPad share sheet (Save to Files, AirDrop) and Android save dialog; print through the
   share sheet on both; the share sheet's position on the iPad (centre of the window).

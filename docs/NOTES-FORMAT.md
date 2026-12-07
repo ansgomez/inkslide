@@ -106,6 +106,7 @@ Writing:
 - Source pages are `s<n>` in a Marp deck and `p<n>` in a PDF. On load the id of a slide page
   is rebuilt from `slide` and the open document's kind, so the `id` in the file does not
   matter for slide pages. That is how `s<n>` pages of a v1 file land on `p<n>` of a PDF.
+- Inkslide's notes on a Marp HTML deck (opened in the Tauri apps) use the same `s<n>` ids as Marp Notes, so Marp Notes can load them.
 - Blank pages keep the id from the file. New blank pages get `b-<random>-<counter>`, where
   the random part differs per window and the id never repeats one that is in use or kept.
 - A page id that appears twice is skipped with a warning.

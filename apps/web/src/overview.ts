@@ -7,11 +7,13 @@
  * each tile is a small PDF.js render (made once, lazily, the first time it
  * scrolls into view, then kept as a compressed image: the render canvas is
  * freed, the browser may drop the decoded pixels of tiles out of view) with
- * the page's notes as an SVG on top.
+ * the page's notes as an SVG on top. A Marp deck (no PDF) has no renders:
+ * its tiles show the slide number and the notes on white.
  *
  * Keyboard: G, a page number, Enter jumps; G, Enter opens the overview.
  */
 import type { NotesDoc } from '@inkslide/annotate';
+import { slidePrefix } from '@inkslide/annotate/model';
 import { parseSlideNumber } from '@inkslide/annotate/pages';
 import * as render from '@inkslide/annotate/render';
 import { icon, isTyping, noMods } from '@inkslide/annotate/toolbar';
@@ -24,8 +26,9 @@ const THUMB_WIDTH = 260;
 /** What the overview needs from the viewer. */
 export interface OverviewHost {
   doc: NotesDoc;
-  pdf: PdfDoc;
-  /** PDF page number of the page shown (its owner for a blank page). */
+  /** The PDF rendered in the tiles; none for a Marp deck. */
+  pdf?: PdfDoc | null;
+  /** Source page number of the page shown (its owner for a blank page). */
   currentNumber(): number;
   jump(n: number): void;
   refresh(): void;
@@ -49,7 +52,7 @@ interface Item {
   btn: HTMLButtonElement;
   tile: HTMLDivElement;
   badges: HTMLSpanElement;
-  /** The thumbnail render, then its image; null before the tile was first shown. */
+  /** The thumbnail render, then its image; null before the tile was first shown (and always without a PDF). */
   canvas: HTMLCanvasElement | HTMLImageElement | null;
   /** Object URL of the image (revoked on destroy). */
   url: string;
@@ -61,8 +64,11 @@ interface Item {
 
 /** The overview of `host.doc`; its keys are bound until destroy(). */
 export function createOverview(host: OverviewHost): Overview {
-  const { doc, pdf } = host;
+  const { doc } = host;
+  const pdf = host.pdf || null;
   const total = doc.deck.slides;
+  const prefix = slidePrefix(doc.deck.source);
+  const idOf = (n: number): string => `${prefix}${n}`;
   let ui: { root: HTMLDivElement; grid: HTMLDivElement; items: Item[] } | null = null;
   let observer: IntersectionObserver | null = null;
   let open = false;
@@ -100,7 +106,7 @@ export function createOverview(host: OverviewHost): Overview {
       btn.type = 'button';
       btn.className = 'ann-ov-item';
       btn.dataset.n = String(n);
-      const size = doc.pageSize(`p${n}`);
+      const size = doc.pageSize(idOf(n));
       btn.style.setProperty('--ann-ov-ratio', `${size[0]} / ${size[1]}`);
       const tile = document.createElement('div');
       tile.className = 'ann-ov-tile';
@@ -137,16 +143,21 @@ export function createOverview(host: OverviewHost): Overview {
     return { root, grid, items };
   }
 
-  /** Render the thumbnail once and add the notes layer. */
+  /** Render the thumbnail once (with a PDF) and add the notes layer. */
   function fill(item: Item): void {
-    if (item.canvas) return;
-    const size = doc.pageSize(`p${item.n}`);
+    if (item.layer) return;
+    const size = doc.pageSize(idOf(item.n));
+    const { svg, layer } = render.createPageSurface(size, { className: 'ink-ov-notes' });
+    item.layer = layer;
+    if (!pdf) {
+      item.tile.append(svg);
+      syncNotes(item);
+      return;
+    }
     const canvas = document.createElement('canvas');
     canvas.className = 'ink-ov-pdf';
     item.canvas = canvas;
     const scale = (THUMB_WIDTH * Math.min(2, window.devicePixelRatio || 1)) / size[0];
-    const { svg, layer } = render.createPageSurface(size, { className: 'ink-ov-notes' });
-    item.layer = layer;
     item.tile.append(canvas, svg);
     syncNotes(item);
     pdf.renderInto(canvas, item.n, scale, PRIORITY.thumb).then(() => keepAsImage(item, canvas), () => { /* closed meanwhile */ });
@@ -175,7 +186,7 @@ export function createOverview(host: OverviewHost): Overview {
 
   function syncNotes(item: Item): void {
     if (!item.layer) return;
-    const strokes = doc.strokes(`p${item.n}`), images = doc.images(`p${item.n}`);
+    const strokes = doc.strokes(idOf(item.n)), images = doc.images(idOf(item.n));
     if (strokes === item.notesKey && images === item.imagesKey) return;
     item.notesKey = strokes;
     item.imagesKey = images;
@@ -184,7 +195,7 @@ export function createOverview(host: OverviewHost): Overview {
   }
 
   const has = (id: string): boolean => doc.strokes(id).length > 0 || doc.images(id).length > 0;
-  const hasNotes = (n: number): boolean => has(`p${n}`) || doc.blanksAfter(n).some(has);
+  const hasNotes = (n: number): boolean => has(idOf(n)) || doc.blanksAfter(n).some(has);
 
   function update(): void {
     if (!ui) return;

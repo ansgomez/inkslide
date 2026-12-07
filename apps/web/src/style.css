@@ -60,6 +60,16 @@ html, body {
 }
 .ink-page.is-blank > .ink-pdf { visibility: hidden; }
 
+/* Marp deck frame (deck/source.ts) under the ink: it never takes input. A frame still
+   starting (viewer.ts prepare) is not shown until its session starts (.is-live). */
+.ink-page > iframe.ink-deck { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; pointer-events: none; background: #fff; }
+.ink-page > iframe.ink-deck:not(.is-live) { opacity: 0; }
+.ink-page.is-blank > iframe.ink-deck { visibility: hidden; }
+/* Interact tool: taps reach the deck, not the ink layer. */
+.ink-page.is-interact > iframe.ink-deck { pointer-events: auto; }
+.ink-page.is-interact > svg.ann-page, .ink-page.is-interact > svg.ann-page .ann-hit,
+.ink-page.is-interact > canvas.ink-live { pointer-events: none !important; }
+
 /* The live stroke never takes input: events reach the SVG below. */
 .ink-live { pointer-events: none; z-index: 2; }
 .ink-live.is-hl { opacity: 0.35; mix-blend-mode: multiply; }
@@ -120,7 +130,8 @@ html, body {
 .ink-empty h1 { margin: 0 0 4px; font-size: 32px; font-weight: 600; letter-spacing: 0.01em; }
 .ink-empty p { margin: 0; opacity: 0.75; }
 .ink-empty .ink-hint { font-size: 13px; opacity: 0.55; }
-.ink-open {
+.ink-open,
+.ink-open-deck {
   appearance: none;
   margin: 18px 0 10px;
   padding: 12px 26px;
@@ -133,8 +144,11 @@ html, body {
   font-weight: 600;
   cursor: pointer;
 }
-.ink-open:hover { filter: brightness(1.1); }
-.ink-open:focus-visible { outline: 2px solid #8ab4ff; outline-offset: 2px; }
+.ink-open:hover, .ink-open-deck:hover { filter: brightness(1.1); }
+.ink-open:focus-visible, .ink-open-deck:focus-visible { outline: 2px solid #8ab4ff; outline-offset: 2px; }
+/* Below Open PDF…, as a second choice. */
+.ink-open + .ink-open-deck { margin-top: 0; }
+.ink-open-deck[hidden] { display: none; }
 
 /* Recent files on the start screen (recent-list.ts). */
 .ink-recent {

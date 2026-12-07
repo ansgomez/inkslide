@@ -19,7 +19,7 @@ import { createImage, type NotesDoc, type PageImage } from './model';
 import { attachInput, type InputController } from './input';
 import * as render from './render';
 import { createTools, DEFAULT_PREFS, nextSize, SIZE_PRESETS, SIZES, sizeIndex, toolSize, TOOLS, type Prefs, type Selection, type SizedTool, type Surface, type Tool, type ToolId, type ToolRenderer, type Tools, type ToolSync } from './tools';
-import { bindKeys, createToolbar, defaultKeymap, type Shortcut, type Toolbar } from './toolbar';
+import { bindKeys, createToolbar, defaultKeymap, type Shortcut, type Toolbar, type ToolbarItem } from './toolbar';
 import type { PagesController } from './pages';
 
 /**
@@ -140,6 +140,8 @@ export interface AnnotatorOptions {
   activeSurface(): Surface | null;
   /** Prefs storage; default localStorage, null for none. */
   storage?: Storage | null;
+  /** Called after every setTool (also for the tool already current). */
+  onToolChange?: (tool: ToolId) => void;
   /** Element that gets the ann-on class and data-ann-tool; default document.body. */
   body?: HTMLElement;
   /** Render functions for the tools; default render.ts (e.g. a canvas live stroke instead). */
@@ -172,6 +174,10 @@ export interface Annotator {
   input: InputController;
   toolbar: Toolbar | null;
   keymap: Shortcut[];
+  /** Extra toolbar buttons after the tools (set before mount). */
+  toolItems?: ToolbarItem[];
+  /** Why tool `id` is off right now (its button is disabled, this is its title), or null if it is usable. */
+  toolOff?: (id: string) => string | null;
   pages: PagesController | null;
   overview: { open(): void; isOpen?(): boolean; prompt?(): string | null; refresh?(): void } | null;
   /** Called after model page changes (insert/delete/paper/undo/load). */
@@ -379,6 +385,7 @@ export function createAnnotator(opts: AnnotatorOptions): Annotator {
         if (id !== 'snapshot') savePrefs(storage, app); // a one-off tool: the saved tool stays the one before
       }
       body.dataset.annTool = id;
+      if (opts.onToolChange) opts.onToolChange(id);
       app.refresh();
     },
 

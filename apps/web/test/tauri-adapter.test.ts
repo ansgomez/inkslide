@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import type { PdfFile } from '@inkslide/annotate';
+import { sha256Hex } from '@inkslide/annotate/io';
 import { MAX_FILE_BYTES, MAX_NOTES_BYTES, base64, createTauriAdapter, fileArgs, mobileOs, nameFromPath, notesFile, notesKey, shareName } from '../src/platform/tauri';
 
 const SHA = 'a'.repeat(64);
@@ -41,6 +42,9 @@ function fakeBackend() {
   const numberArrays = { on: false };
   /** How each file payload came: raw (body and name header) or base64 (Android JSON). */
   const forms: string[] = [];
+  /** Bytes of each deck set_deck received. */
+  const decks: Uint8Array[] = [];
+  const badToken = { on: false };
   const calls: { cmd: string; args: Record<string, unknown> }[] = [];
   const replies = new Map<string, Reply>();
   /** Commands that fail, with Tauri's plain message. */
@@ -70,7 +74,7 @@ function fakeBackend() {
     if (failing.has(cmd)) throw failing.get(cmd);
     switch (cmd) {
       case 'pick_file': {
-        if (!['pdf', 'notes'].includes(args.kind as string)) throw `unknown kind of file: ${args.kind as string}`;
+        if (!['pdf', 'notes', 'deck'].includes(args.kind as string)) throw `unknown kind of file: ${args.kind as string}`;
         if (picker.next) picked.add(picker.next);
         return picker.next;
       }
@@ -104,6 +108,12 @@ function fakeBackend() {
         written.delete(args.name as string);
         files.delete(`${share.dir}/${shareName(args.name as string)}`);
         return null;
+      case 'set_deck': {
+        const { bytes } = payload(args, headers);
+        decks.push(bytes);
+        if (badToken.on) return '../x';
+        return '0123456789abcdef0123456789abcdef';
+      }
       case 'save_pdf': {
         const { bytes } = payload(args, headers);
         if (!save.target) return false;
@@ -127,7 +137,7 @@ function fakeBackend() {
     return data && new TextDecoder().decode(data);
   };
   return {
-    files, calls, replies, failing, share, save, picker, numberArrays, forms, text, commands: () => calls.map(c => c.cmd),
+    files, calls, replies, failing, share, save, picker, numberArrays, forms, decks, badToken, text, commands: () => calls.map(c => c.cmd),
   };
 }
 
@@ -261,6 +271,58 @@ describe('notes', () => {
   it('counts an empty notes file as none', async () => {
     backend.files.set(`/data/notes/${SHA}.notes.json`, new Uint8Array());
     expect(await createTauriAdapter(null).readNotes(pdf, SHA)).toBeNull();
+  });
+});
+
+describe('openDeck', () => {
+  const TOKEN = '0123456789abcdef0123456789abcdef';
+  const html = new TextEncoder().encode('<html>deck</html>');
+  const pickDeck = () => {
+    backend.files.set('file:///Inbox/My%20Deck.html', html);
+    backend.picker.next = 'file:///Inbox/My%20Deck.html';
+  };
+
+  it('returns null when cancelled', async () => {
+    expect(await createTauriAdapter('ios').openDeck!()).toBeNull();
+    expect(backend.commands()).toEqual(['pick_file']);
+  });
+
+  it('sends the bytes and builds the iOS URL', async () => {
+    pickDeck();
+    const deck = await createTauriAdapter('ios').openDeck!();
+    expect(deck).toMatchObject({ kind: 'deck', path: null, name: 'My Deck.html', url: `deck://localhost/${TOKEN}/index.html` });
+    expect(backend.calls[0]).toEqual({ cmd: 'pick_file', args: { kind: 'deck' } });
+    expect(backend.commands()).toEqual(['pick_file', 'read_picked', 'set_deck']);
+    expect(backend.decks).toEqual([html]);
+    expect(backend.forms).toEqual(['raw']);
+  });
+
+  it('builds the Android URL', async () => {
+    pickDeck();
+    const deck = await createTauriAdapter('android').openDeck!();
+    expect(deck!.url).toBe(`http://deck.localhost/${TOKEN}/index.html`);
+    expect(backend.forms).toEqual(['base64']);
+    expect(backend.decks).toEqual([html]);
+  });
+
+  it('rejects a token that is not 32 hex characters', async () => {
+    pickDeck();
+    backend.badToken.on = true;
+    await expect(createTauriAdapter('ios').openDeck!()).rejects.toThrow('invalid deck token');
+  });
+
+  it('rejects a deck over 128 MB before set_deck', async () => {
+    backend.files.set('file:///Inbox/big.html', new Uint8Array(128 * 2 ** 20 + 1));
+    backend.picker.next = 'file:///Inbox/big.html';
+    await expect(createTauriAdapter('ios').openDeck!()).rejects.toThrow(/too large/);
+    expect(backend.commands()).toEqual(['pick_file', 'read_picked']);
+  });
+
+  it('has the sha256 of the bytes and no bytes of its own', async () => {
+    pickDeck();
+    const deck = await createTauriAdapter('ios').openDeck!();
+    expect(deck!.sha256).toBe(await sha256Hex(html));
+    expect(deck!.bytes).toEqual(new Uint8Array());
   });
 });
 

@@ -9,6 +9,7 @@ const COMMANDS: &[&str] = &[
     "write_share_file",
     "share_pdf",
     "remove_share_file",
+    "set_deck",
 ];
 
 fn main() {

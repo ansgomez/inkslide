@@ -33,7 +33,7 @@ export interface RecentFileInfo {
 }
 
 /** `window.inkslide`: the PlatformAdapter of the desktop app plus its extras. */
-export interface InkslideBridge extends Required<PlatformAdapter> {
+export interface InkslideBridge extends Required<Omit<PlatformAdapter, 'openDeck'>>, Pick<PlatformAdapter, 'openDeck'> {
   readonly platform: 'electron';
   /** The front end opened `pdf` (its notes are loaded): main tracks it for File → Revert to Backup…. */
   opened(pdf: PdfFile, info: { sha256: string; pages: number }): Promise<void>;

@@ -20,6 +20,27 @@
 //!   plugin's own command shares any file URL it is given.
 //! - `save_pdf` opens the save dialog itself and writes only to the file
 //!   chosen there, which the web view never sees.
+//! - `set_deck` takes a Marp HTML deck (picked with `pick_file`, kind `deck`,
+//!   and read with `read_picked`) and keeps it in memory, nothing written, as
+//!   the one current deck under a fresh random token; the `deck:` scheme
+//!   serves it to the page's sandboxed frame (see [`deck_response`]).
+//!
+//! The deck is untrusted HTML with its own scripts. What keeps it off the IPC
+//! is the invoke key: Tauri refuses an invoke without it, and Tauri's init
+//! scripts (the key and `__TAURI_INTERNALS__`) are injected into the main
+//! frame only (`for_main_frame_only: true`), so the deck's frame never holds
+//! the key. The deck frame may still see the web view's raw IPC handler (wry
+//! exposes it to every frame on iOS and macOS, and Tauri counts a URL on a
+//! registered scheme as local), so nothing here relies on the frame's origin
+//! being refused. Rule: the invoke key and `__TAURI_INTERNALS__` must never
+//! reach a frame: no init script injected into all frames (`..._for_all_frames`,
+//! `js_init_script_on_all_frames`) and nothing that forwards them to the deck.
+//! The rest keeps the deck off the network, the app's origin and its storage:
+//! the page frames it with `sandbox="allow-scripts"` (no `allow-same-origin`,
+//! so its origin is opaque), the deck's CSP has `connect-src 'none'` and
+//! sandboxes the document again (`sandbox allow-scripts`) wherever it is
+//! loaded, and the page's `frame-src` allows only the deck scheme. No
+//! capability names the deck's origin.
 //!
 //! The dialog, fs and sharekit plugins are still used from Rust (`DialogExt`,
 //! `FsExt`: content URIs on Android, security-scoped URLs on iOS; `ShareExt`).
@@ -37,7 +58,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -64,6 +85,10 @@ const MAX_PICKED_PDF_BYTES: u64 = 512 << 20;
 /// Max. size of a notes file (picked for import, or in the app data directory;
 /// `MAX_NOTES_BYTES` of tauri.ts, and the desktop's limit for notes).
 const MAX_NOTES_BYTES: u64 = 256 << 20;
+/// Max. size of a Marp HTML deck (`read_picked`, `set_deck`). It sits in Rust
+/// memory, is copied for each response, and again decoded in the web view's
+/// content process: larger decks risk iOS killing the app.
+const MAX_DECK_BYTES: usize = 128 << 20;
 
 /// A notes key (the PDF's SHA-256 in hex, or `name-<safe name>`): 1 to 200 of `[A-Za-z0-9_-]`.
 fn notes_key(key: &str) -> Result<&str, String> {
@@ -259,6 +284,8 @@ fn notes_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
 enum Kind {
     Pdf,
     Notes,
+    /// A Marp HTML deck, for `set_deck`.
+    Deck,
 }
 
 impl Kind {
@@ -266,6 +293,7 @@ impl Kind {
         match kind {
             "pdf" => Ok(Self::Pdf),
             "notes" => Ok(Self::Notes),
+            "deck" => Ok(Self::Deck),
             _ => Err(format!("unknown kind of file: {kind:?}")),
         }
     }
@@ -275,6 +303,7 @@ impl Kind {
         match self {
             Self::Pdf => ("PDF", &["pdf"]),
             Self::Notes => ("Notes", &["json"]),
+            Self::Deck => ("Marp deck", &["html", "htm"]),
         }
     }
 
@@ -283,6 +312,7 @@ impl Kind {
         match self {
             Self::Pdf => MAX_PICKED_PDF_BYTES,
             Self::Notes => MAX_NOTES_BYTES,
+            Self::Deck => MAX_DECK_BYTES as u64,
         }
     }
 }
@@ -317,7 +347,7 @@ impl Picked {
     }
 }
 
-/// Opens the system picker for a PDF or a notes file; the picked file's path
+/// Opens the system picker for a PDF, a notes file or a Marp deck; the picked file's path
 /// or URI (also its id for `read_picked`), null if cancelled.
 #[tauri::command]
 async fn pick_file<R: Runtime>(app: AppHandle<R>, picked: State<'_, Picked>, kind: String) -> Result<Option<String>, String> {
@@ -465,6 +495,100 @@ async fn save_pdf<R: Runtime>(app: AppHandle<R>, request: Request<'_>) -> Result
     Ok(true)
 }
 
+/// The helper script injected into every served deck (`apps/web/src/deck/helper.js`): it tells
+/// the page the deck's slides and fragments and steps through them on the page's messages.
+const HELPER: &str = include_str!("../../../web/src/deck/helper.js");
+
+/// The CSP of a served deck: its own inline scripts and styles, images, media and fonts as
+/// `data:` or `blob:` only; nothing from the network (fonts from the web fall back to local
+/// ones), no requests at all (`connect-src 'none'`: no `ipc:`), no frames, forms or `<base>`.
+/// `sandbox allow-scripts` keeps the document sandboxed with an opaque origin even where the
+/// frame's own `sandbox` attribute is missing or it is loaded on its own (a URL on the `deck`
+/// scheme otherwise counts as a local origin for Tauri's IPC).
+const DECK_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; \
+                        img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; \
+                        frame-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts";
+
+/// The current deck: its token (32 hex characters, the path the scheme serves it under) and HTML.
+#[derive(Debug)]
+struct Deck {
+    token: String,
+    html: Vec<u8>,
+}
+
+/// The one deck the `deck:` scheme serves, if any; `set_deck` replaces it. Shared as an `Arc`
+/// so a response is built without holding the lock.
+#[derive(Default)]
+struct CurrentDeck(Mutex<Option<Arc<Deck>>>);
+
+impl CurrentDeck {
+    /// Makes `html` the current deck under a fresh token, which it returns. A deck over
+    /// `MAX_DECK_BYTES` is refused and the current one kept.
+    fn set(&self, html: Cow<'_, [u8]>) -> Result<String, String> {
+        if html.len() > MAX_DECK_BYTES {
+            return Err(format!("the deck is larger than {} MB", MAX_DECK_BYTES >> 20));
+        }
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random).map_err(|e| format!("no random token: {e}"))?;
+        let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        let deck = Deck { token: token.clone(), html: html.into_owned() };
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(deck));
+        Ok(token)
+    }
+
+    fn get(&self) -> Option<Arc<Deck>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// A response of the `deck:` scheme, built by [`deck_response`].
+struct DeckResponse {
+    status: u16,
+    headers: Vec<(&'static str, String)>,
+    body: Vec<u8>,
+}
+
+/// `html` with `<script>HELPER</script>` before its last `</body>` (any case), or at the end if
+/// it has none. The search is on bytes: `</body>` is ASCII, which UTF-8 never has inside a
+/// multi-byte character, so any bytes are fine.
+fn with_helper(html: &[u8]) -> Vec<u8> {
+    const END: &[u8] = b"</body>";
+    let at = html.windows(END.len()).rposition(|w| w.eq_ignore_ascii_case(END)).unwrap_or(html.len());
+    let mut out = Vec::with_capacity(html.len() + HELPER.len() + 17);
+    out.extend_from_slice(&html[..at]);
+    out.extend_from_slice(b"<script>");
+    out.extend_from_slice(HELPER.as_bytes());
+    out.extend_from_slice(b"</script>");
+    out.extend_from_slice(&html[at..]);
+    out
+}
+
+/// The `deck:` scheme's answer to a request (`method`, URL `path`): only `GET /<token>/index.html`
+/// of the current deck is served (200, the deck with the helper script, `DECK_CSP`); any other
+/// method, path or token, or no deck, is a 404 with no body. The path must match exactly: no
+/// other file, no `..`, no case change. Each response carries the CSP and `no-store`.
+fn deck_response(current: Option<&Deck>, method: &str, path: &str) -> DeckResponse {
+    let mut headers = vec![("Content-Security-Policy", DECK_CSP.to_owned()), ("Cache-Control", "no-store".to_owned())];
+    match current.filter(|deck| method == "GET" && path == format!("/{}/index.html", deck.token)) {
+        Some(deck) => {
+            headers.push(("Content-Type", "text/html; charset=utf-8".to_owned()));
+            DeckResponse { status: 200, headers, body: with_helper(&deck.html) }
+        }
+        None => DeckResponse { status: 404, headers, body: Vec::new() },
+    }
+}
+
+/// Makes a Marp HTML deck the current one for the `deck:` scheme (see [`payload`]; the name is
+/// not used: the page keeps it) and returns its token, fresh for each call. The previous deck is
+/// dropped; nothing is written. The page builds the frame URL from the token:
+/// `deck://localhost/<token>/index.html` (iOS, macOS, Linux) or
+/// `http://deck.localhost/<token>/index.html` (Android, Windows).
+#[tauri::command]
+async fn set_deck(current: State<'_, CurrentDeck>, request: Request<'_>) -> Result<String, String> {
+    let (bytes, _name) = request_payload(&request)?;
+    current.set(bytes)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -473,6 +597,22 @@ pub fn run() {
         .plugin(tauri_plugin_sharekit::init())
         .manage(Picked::default())
         .manage(Shared::default())
+        .manage(CurrentDeck::default())
+        // The deck frame's documents (see deck_response). The response is built on a blocking
+        // thread: it copies the deck (up to MAX_DECK_BYTES), which should not hold up the web view.
+        .register_asynchronous_uri_scheme_protocol("deck", |ctx, request, responder| {
+            let deck = ctx.app_handle().state::<CurrentDeck>().get();
+            let (method, path) = (request.method().as_str().to_owned(), request.uri().path().to_owned());
+            tauri::async_runtime::spawn_blocking(move || {
+                let r = deck_response(deck.as_deref(), &method, &path);
+                let mut response = tauri::http::Response::builder().status(r.status);
+                for (name, value) in r.headers {
+                    response = response.header(name, value);
+                }
+                let fallback = || tauri::http::Response::builder().status(500).body(Vec::new()).expect("a bare 500");
+                responder.respond(response.body(r.body).unwrap_or_else(|_| fallback()));
+            });
+        })
         .setup(|_app| {
             // The smoke test (apps/mobile/test/smoke.mjs, built with --features smoke) can not use
             // the picker: it hands over one file as if picked.
@@ -484,7 +624,8 @@ pub fn run() {
         })
         // build.rs lists the same commands (an `allow-<command>` permission each).
         .invoke_handler(tauri::generate_handler![
-            pick_file, read_picked, read_notes, write_notes, save_pdf, write_share_file, share_pdf, remove_share_file
+            pick_file, read_picked, read_notes, write_notes, save_pdf, write_share_file, share_pdf, remove_share_file,
+            set_deck
         ])
         .run(tauri::generate_context!())
         .expect("error while running Inkslide");
@@ -782,6 +923,143 @@ mod tests {
         assert_eq!(local_path(file_url).ok(), Some(PathBuf::from("/home/me/My deck.pdf")));
         let uri = "content://com.android.providers.downloads.documents/document/42".parse::<FilePath>().unwrap();
         assert_eq!(local_path(uri.clone()).err().map(|f| f.to_string()), Some(uri.to_string()));
+    }
+
+    #[test]
+    fn kind_deck_filter_and_limit() {
+        assert_eq!(Kind::parse("deck"), Ok(Kind::Deck));
+        assert_eq!(Kind::Deck.filter(), ("Marp deck", &["html", "htm"][..]));
+        assert_eq!(Kind::Deck.max_bytes(), 128 << 20);
+        assert_eq!(MAX_DECK_BYTES as u64, Kind::Deck.max_bytes()); // what read_picked hands over, set_deck takes
+    }
+
+    #[test]
+    fn set_deck_rejects_oversize() {
+        let current = CurrentDeck::default();
+        assert!(current.set(Cow::Borrowed(&vec![b' '; MAX_DECK_BYTES + 1][..])).is_err());
+        assert!(current.get().is_none());
+        let token = current.set(Cow::Owned(b"<p>one</p>".to_vec())).unwrap();
+        assert!(current.set(Cow::Borrowed(&vec![b' '; MAX_DECK_BYTES + 1][..])).is_err());
+        // A refused deck leaves the current one as it was.
+        assert_eq!(current.get().map(|d| d.token.clone()), Some(token));
+        assert!(current.set(Cow::Owned(vec![b' '; MAX_DECK_BYTES])).is_ok());
+    }
+
+    #[test]
+    fn deck_tokens_are_fresh_hex() {
+        let current = CurrentDeck::default();
+        let one = current.set(Cow::Owned(b"a".to_vec())).unwrap();
+        let two = current.set(Cow::Owned(b"a".to_vec())).unwrap();
+        assert_ne!(one, two);
+        for token in [&one, &two] {
+            assert_eq!(token.len(), 32, "{token}");
+            assert!(token.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{token}");
+        }
+    }
+
+    fn count(haystack: &[u8], needle: &[u8]) -> usize {
+        haystack.windows(needle.len()).filter(|w| *w == needle).count()
+    }
+
+    fn index_of(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+        haystack.windows(needle.len()).position(|w| w == needle)
+    }
+
+    #[test]
+    fn deck_response_serves_only_current_token() {
+        let current = CurrentDeck::default();
+        let old = current.set(Cow::Owned(b"<p>old</p>".to_vec())).unwrap();
+        let html = "<html><body><p>Slide \u{8b1b}</p><script>x = '</body>'</script>\n</BODY></html>\n";
+        let token = current.set(Cow::Owned(html.as_bytes().to_vec())).unwrap();
+        let deck = current.get().unwrap();
+        let index = format!("/{token}/index.html");
+
+        let ok = deck_response(Some(&deck), "GET", &index);
+        assert_eq!(ok.status, 200);
+        let helper = format!("<script>{HELPER}</script>");
+        assert_eq!(count(&ok.body, HELPER.as_bytes()), 1);
+        // Before the last `</body>` (any case), the rest of the deck as it was.
+        let expected = html.replacen("\n</BODY>", &format!("\n{helper}</BODY>"), 1);
+        assert_eq!(String::from_utf8(ok.body).unwrap(), expected);
+
+        // No `</body>`: appended.
+        let bare = Deck { token: token.clone(), html: b"<p>no body end</p>".to_vec() };
+        let body = deck_response(Some(&bare), "GET", &index).body;
+        assert_eq!(body, format!("<p>no body end</p>{helper}").into_bytes());
+
+        // Anything else: 404, no deck bytes.
+        let not_found = [
+            (Some(&*deck), "GET", format!("/{old}/index.html")),
+            (Some(&*deck), "GET", format!("/{token}/other.html")),
+            (Some(&*deck), "GET", format!("/{token}/")),
+            (Some(&*deck), "GET", format!("/{token}")),
+            (Some(&*deck), "GET", format!("/{token}/index.html/")),
+            (Some(&*deck), "GET", format!("/{token}/../{token}/index.html")),
+            (Some(&*deck), "GET", format!("/../{token}/index.html")),
+            (Some(&*deck), "GET", format!("/{}/index.html", token.to_uppercase())),
+            (Some(&*deck), "GET", "/index.html".to_owned()),
+            (Some(&*deck), "GET", String::new()),
+            (Some(&*deck), "POST", index.clone()),
+            (Some(&*deck), "HEAD", index.clone()),
+            (Some(&*deck), "get", index.clone()),
+            (None, "GET", index.clone()),
+        ];
+        for (deck, method, path) in not_found {
+            let r = deck_response(deck, method, &path);
+            assert_eq!(r.status, 404, "{method} {path}");
+            assert!(index_of(&r.body, b"Slide").is_none(), "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn deck_response_headers() {
+        let deck = Deck { token: "0".repeat(32), html: b"<body></body>".to_vec() };
+        let header = |r: &DeckResponse, name: &str| {
+            let values: Vec<&String> =
+                r.headers.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v).collect();
+            assert!(values.len() <= 1, "{name} twice");
+            values.first().map(|v| v.as_str().to_owned())
+        };
+        let csp = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; \
+                   img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; \
+                   frame-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts";
+        let ok = deck_response(Some(&deck), "GET", &format!("/{}/index.html", deck.token));
+        assert_eq!(header(&ok, "Content-Type").as_deref(), Some("text/html; charset=utf-8"));
+        assert_eq!(header(&ok, "Content-Security-Policy").as_deref(), Some(csp));
+        assert_eq!(DECK_CSP, csp);
+        // A 404 carries the CSP too.
+        let missing = deck_response(None, "GET", "/x/index.html");
+        assert_eq!(header(&missing, "Content-Security-Policy").as_deref(), Some(csp));
+    }
+
+    /// The helper goes into the deck inside `<script>…</script>`: it must not end that element early.
+    #[test]
+    fn helper_fits_in_a_script_element() {
+        assert!(!HELPER.is_empty());
+        assert!(!HELPER.to_ascii_lowercase().contains("</script"));
+        assert!(!HELPER.contains("<!--"));
+    }
+
+    /// The deck frame gets no commands: no capability names the deck's origin (`deck://localhost`,
+    /// `http://deck.localhost`) or any remote URL. `allow-set-deck` is the page's own permission,
+    /// for the main window's local origin.
+    #[test]
+    fn capabilities_never_mention_deck() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
+        let mut files = 0;
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            files += 1;
+            let text = fs::read_to_string(&path).unwrap().to_ascii_lowercase();
+            let cap: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert!(cap.get("remote").is_none(), "{}: remote", path.display());
+            let rest = text.replace("allow-set-deck", "").replace("set_deck", "");
+            assert!(!rest.contains("deck"), "{} mentions deck", path.display());
+        }
+        assert!(files >= 3);
     }
 
     #[test]

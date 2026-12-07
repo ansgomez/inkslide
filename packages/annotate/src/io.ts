@@ -229,6 +229,10 @@ export interface PdfFile {
   bytes: Uint8Array;
 }
 
+/** An opened Marp HTML deck: a PdfFile with empty bytes (notes are keyed by sha256), and the frame URL. */
+export interface DeckFile extends PdfFile { kind: 'deck'; url: string; sha256: string }
+export const isDeckFile = (f: PdfFile): f is DeckFile => (f as DeckFile).kind === 'deck';
+
 /**
  * File access, implemented per shell (Electron preload, Tauri plugins, PWA).
  * The front end never touches the file system directly.
@@ -248,6 +252,8 @@ export interface PlatformAdapter {
    * images with window.print().
    */
   print?(bytes: Uint8Array, name: string): Promise<boolean>;
+  /** Pick a Marp HTML deck and make it loadable in the deck frame. null if cancelled. */
+  openDeck?(): Promise<DeckFile | null>;
   /** Pick a notes file to import (e.g. v1 notes from a Marp HTML deck). null if cancelled. */
   importNotes?(): Promise<{ name: string; text: string } | null>;
   /** Ask a yes/no question (e.g. replace unsaved notes). */

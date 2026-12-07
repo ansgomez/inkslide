@@ -13,6 +13,7 @@ desktop app uses Electron.
 | Pages: blank pages with plain, lined or grid paper | Done |
 | Notes: sidecar file, autosave, backup on the desktop and in the browser | Done |
 | Export to an annotated PDF, print | Done |
+| Marp HTML decks on the iPad (live deck under the ink layer, export onto its PDF) | Done, not yet tried on a device with a real deck |
 | Presenter mode: page, ink and laser mirrored in a second window (desktop, browser) | Done, not yet tried with a projector |
 | Desktop on Linux (AppImage) | Done |
 | Web app and PWA (installable, offline) | Done |
@@ -46,6 +47,14 @@ desktop app uses Electron.
   provider grants folder access and writes in place, offline folders, and what happens with
   Dropbox's conflicted copies when the iPad and the desktop edit the same notes. A "save notes
   to Files" button would be a smaller first step.
+- **Marp decks, next steps:** folder import (the deck plus its files, so videos and images
+  next to the HTML work; v1 has no video and the frame has no network) and a deck library
+  (decks kept in the app and listed on the start screen, for PDFs and decks alike). Check on
+  the iPad that taps on deck buttons work in Interact mode (WebKit may not register them
+  inside Marp's scaled `foreignObject`), and test Android.
+- **PDF notes onto a Marp deck:** importing notes made on a deck's PDF (v2/v3, `p<n>` pages)
+  into the open HTML deck would need the inverse of the Marp-to-PDF scaling; for now the import
+  reports the size difference as for any other mismatch.
 - **Presenter mode:** try it with a real projector on Linux, Windows and macOS. On Wayland the
   compositor places windows itself, so the audience window opens as a window for the user to
   drag to the projector. It then goes full screen by itself, but only when the two displays
