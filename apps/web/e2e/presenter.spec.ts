@@ -127,7 +127,9 @@ test('the audience page shows the presenter\'s page, ink, live stroke, laser and
     (window as unknown as { kept: Element[] }).kept = [...document.querySelectorAll('.ann-pen path.ann-stroke-pen')];
   });
   await penStroke(presenter, [0.2, 0.8], [0.7, 0.85]);
-  expect(await relayOnce(presenter, audience, ['live-end'])).toEqual(['live', 'delta', 'live-end']);
+  // penStroke writes the whole stroke in one task: a live update goes out only if the last one
+  // (of the stroke before) was more than LIVE_MS ago. The finished stroke comes as a delta either way.
+  expect((await relayOnce(presenter, audience, ['live-end'])).filter(t => t !== 'live')).toEqual(['delta', 'live-end']);
   await expect(audienceStrokes(audience)).toHaveCount(3);
   expect(await audience.evaluate(() => (window as unknown as { kept: Element[] }).kept.every(n => n.isConnected))).toBe(true);
 
@@ -320,6 +322,13 @@ test('browser: two presenter tabs each have their own audience window, also a du
   await page.keyboard.press('F5');
   const audience = await first;
   await expect(audienceStrokes(audience)).toHaveCount(1);
+  // The duplicate takes a new id once the original's lock stayed taken (RETAKE_TRIES × RETAKE_MS);
+  // until then F5 does nothing there.
+  await expect.poll(() => other.evaluate(async () => {
+    const id = sessionStorage.getItem('inkslide:presenter-id');
+    const held = (await navigator.locks.query()).held || [];
+    return id !== 'e2e-same-tab' && held.some(l => l.name === `inkslide-presenter-${id}`);
+  })).toBe(true);
   const second = context.waitForEvent('page');
   await other.keyboard.press('F5');
   const audience2 = await second;
