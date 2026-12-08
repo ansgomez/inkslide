@@ -367,6 +367,12 @@ test('interact passes taps to the deck', async ({ page }) => {
   await page.keyboard.press('i');
   await expect(btn).toHaveClass(/is-active/);
   await expect(frame(page).locator('svg[data-marpit-svg]').nth(3)).toHaveClass(/bespoke-marp-active/);
+  // The deck fades between slides (a view transition in Chromium): until it ends, a tap lands on
+  // the transition, not the slide. Slow machines can still be fading here, and a transition
+  // that is still capturing has no animations yet, so wait for the transition itself.
+  const deck = page.frames().find(f => f !== page.mainFrame() && f.url().includes('__deck'))!;
+  await expect.poll(() => deck.evaluate(() =>
+    !document.documentElement.matches(':active-view-transition') && document.getAnimations().length === 0)).toBe(true);
   const box = (await frame(page).locator('#tap').boundingBox())!;
   const at = [box.x + box.width / 2, box.y + box.height / 2];
   // The ink layer lets the point through to the frame.
