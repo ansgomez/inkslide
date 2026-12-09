@@ -68,9 +68,42 @@ export function agentPlist({ node, script, pathEnv, log }) {
 `;
 }
 
-/** Whether a build that expires at `expires` (ms) needs renewing at `now`; unknown expiry: yes. */
-export const needsRenewal = (expires, now, before = RENEW_BEFORE_MS) =>
-  !Number.isFinite(expires) || expires - now <= before;
+/** Rebuild at least this often (a day-old build is refreshed, so the app is always freshly signed). */
+export const DAILY_MS = 20 * 3600e3;
+
+/**
+ * Whether to rebuild: the expiry (ms) is unknown or within RENEW_BEFORE_MS of `now`, or the
+ * last install (ms) is unknown or older than DAILY_MS.
+ */
+export const needsRenewal = ({ expires, installed, now }) =>
+  !Number.isFinite(expires) || expires - now <= RENEW_BEFORE_MS
+  || !Number.isFinite(installed) || now - installed > DAILY_MS;
+
+/** A short message for the failed `step` ('build' | 'install'), from the tool's raw output. */
+export function classifyFailure(output, step) {
+  const o = String(output ?? '');
+  if (/kAMDMobileImageMounterDeviceLocked|device is locked/i.test(o)) return 'iPad locked';
+  if (/has no devices|No profiles for/.test(o)) return 'signing failed: no device registered';
+  if (/Communication with Apple failed/.test(o)) return 'signing failed: Apple unreachable';
+  return `${step} failed`;
+}
+
+/** Shallow merge that keeps unknown keys; a patch value of `undefined` deletes the key. */
+export function mergeState(state, patch) {
+  const out = { ...state, ...patch };
+  for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
+  return out;
+}
+
+/** The udid of the device whose identifier or udid is `id` in `devicectl list devices --json-output`. */
+export const udidFor = (json, id) => {
+  const d = json?.result?.devices?.find((x) => x.identifier === id || x.hardwareProperties?.udid === id);
+  return d?.hardwareProperties?.udid ?? null;
+};
+
+/** Whether some unexpired profile ({appId, expires in ms}) covers `bundleId` (any team prefix) or is a wildcard. */
+export const validProfile = (profiles, bundleId, now) =>
+  profiles.some((p) => (p.appId === '*' || String(p.appId).endsWith(`.${bundleId}`)) && p.expires > now);
 
 /** Whether `devicectl list devices --json-output` reports the device paired and reachable. */
 export function deviceReachable(json, id) {
@@ -166,7 +199,7 @@ function run(force) {
     const expires = installedExpiry(state);
     const now = Date.now();
     const left = Number.isFinite(expires) ? `${((expires - now) / 3600e3).toFixed(1)} h left` : 'expiry unknown';
-    if (!force && !needsRenewal(expires, now)) { log(`fresh (${left})`); return 0; }
+    if (!force && !needsRenewal({ expires, installed: Date.parse(state.installed), now })) { log(`fresh (${left})`); return 0; }
     if (devServerRunning(sh('ps', ['-axo', 'command']).stdout)) { log(`tauri ios dev is running; skipped (${left})`); return 0; }
     if (!deviceReachable(listDevices(), state.device)) {
       log(`iPad not reachable (${left})`);

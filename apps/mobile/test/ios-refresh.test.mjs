@@ -7,7 +7,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  agentPlist, deviceReachable, devServerRunning, INTERVAL_S, LABEL, needsRenewal, pairedDevices, paths, RENEW_BEFORE_MS,
+  agentPlist, classifyFailure, DAILY_MS, deviceReachable, devServerRunning, INTERVAL_S, LABEL, mergeState, needsRenewal,
+  pairedDevices, paths, RENEW_BEFORE_MS, udidFor, validProfile,
 } from '../scripts/ios-refresh.mjs';
 
 const H = 3600e3;
@@ -19,12 +20,50 @@ const dev = (id, tunnelState, pairingState = 'paired', platform = 'iOS') => ({
 });
 const list = (...devices) => ({ result: { devices } });
 
-test('renews only within RENEW_BEFORE_MS of the expiry, or when the expiry is unknown', () => {
+test('renews when the expiry is near or unknown, or the install is older than DAILY_MS', () => {
   const now = Date.parse('2026-11-24T00:00:00Z');
-  assert.equal(needsRenewal(now + RENEW_BEFORE_MS + H, now), false);
-  assert.equal(needsRenewal(now + RENEW_BEFORE_MS, now), true);
-  assert.equal(needsRenewal(now - H, now), true);
-  assert.equal(needsRenewal(NaN, now), true);
+  const expires = now + 6 * 24 * H;
+  assert.equal(DAILY_MS, 20 * H);
+  assert.equal(needsRenewal({ expires, installed: now - H, now }), false);
+  assert.equal(needsRenewal({ expires, installed: now - 21 * H, now }), true);
+  assert.equal(needsRenewal({ expires: now + 24 * H, installed: now - H, now }), true);
+  assert.equal(needsRenewal({ expires: now + RENEW_BEFORE_MS, installed: now - H, now }), true);
+  assert.equal(needsRenewal({ expires: now - H, installed: now - H, now }), true);
+  assert.equal(needsRenewal({ expires: NaN, installed: now - H, now }), true);
+  assert.equal(needsRenewal({ expires, installed: undefined, now }), true);
+  assert.equal(needsRenewal({ expires, installed: NaN, now }), true);
+});
+
+test('classifyFailure maps tool output to a short message', () => {
+  assert.equal(classifyFailure('Error: kAMDMobileImageMounterDeviceLocked (0xE8000001)', 'install'), 'iPad locked');
+  assert.equal(classifyFailure('the Device is Locked.', 'build'), 'iPad locked');
+  assert.equal(classifyFailure('Team "X" has no devices from which to generate a provisioning profile', 'build'), 'signing failed: no device registered');
+  assert.equal(classifyFailure('No profiles for \'a.b\' were found', 'build'), 'signing failed: no device registered');
+  assert.equal(classifyFailure('Communication with Apple failed: offline', 'build'), 'signing failed: Apple unreachable');
+  assert.equal(classifyFailure('something else', 'build'), 'build failed');
+  assert.equal(classifyFailure('something else', 'install'), 'install failed');
+});
+
+test('mergeState keeps unknown keys and deletes keys patched to undefined', () => {
+  assert.deepEqual(mergeState({ device: 'd', warned: 'w' }, { expires: 'e' }), { device: 'd', warned: 'w', expires: 'e' });
+  assert.deepEqual(mergeState({ device: 'd', warned: 'w' }, { warned: undefined }), { device: 'd' });
+});
+
+test('udidFor returns the udid of the device by identifier or udid', () => {
+  assert.equal(udidFor(list(dev('A', 'connected')), 'A'), 'udid-A');
+  assert.equal(udidFor(list(dev('A', 'connected')), 'udid-A'), 'udid-A');
+  assert.equal(udidFor(list(dev('A', 'connected')), 'B'), null);
+  assert.equal(udidFor({}, 'A'), null);
+});
+
+test('validProfile needs an unexpired profile for the bundle id (any team) or a wildcard', () => {
+  const now = Date.parse('2026-11-24T00:00:00Z');
+  const id = 'io.github.ansgomez.inkslide';
+  assert.equal(validProfile([{ appId: `TEAM.${id}`, expires: now + H }], id, now), true);
+  assert.equal(validProfile([{ appId: `TEAM.${id}`, expires: now - H }], id, now), false);
+  assert.equal(validProfile([{ appId: 'TEAM.io.github.other.app', expires: now + H }], id, now), false);
+  assert.equal(validProfile([{ appId: '*', expires: now + H }], id, now), true);
+  assert.equal(validProfile([], id, now), false);
 });
 
 test('a device is reachable when paired and its tunnel is not unavailable', () => {
