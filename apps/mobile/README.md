@@ -206,7 +206,9 @@ All commands below run in `apps/mobile` (or prefix them with `pnpm --filter @ink
    than 20 hours old or less than 2 days of signature are left. Otherwise it only records the
    check. When the iPad is reachable (USB, or Wi-Fi with *Connect via network* on in Xcode's
    device window) and no `tauri ios dev` runs, it first installs a build whose install failed
-   earlier, if its profile has more than a day left. Else it checks for an unexpired
+   earlier, if its profile has more than a day left. If that install fails because the iPad is
+   locked or out of reach, the build is kept for the next run; after any other failure it is
+   dropped and the run goes on. Without such a build (or after dropping it) it checks for an unexpired
    provisioning profile in `~/Library/Developer/Xcode/UserData/Provisioning Profiles`; if there
    is none, a provisioning pass (`xcodebuild -allowProvisioningUpdates` for the iPad's UDID)
    registers the iPad and creates one (that build fails later, which is expected). Then it
@@ -219,7 +221,8 @@ All commands below run in `apps/mobile` (or prefix them with `pnpm --filter @ink
    `run --trigger agent|ipad|manual` records what started a run (the agent passes `agent`, the
    default is `manual`). The state, `~/Library/Application Support/inkslide-ios-refresh/state.json`
    (written atomically), holds `device`, `expires`, `installed` (last successful install),
-   `warned`, `lastCheck`, `lastAttempt` (`{ at, trigger, result: ok|failed|skipped, message }`),
+   `warned`, `lastCheck`, `lastAttempt` (`{ at, trigger, result: ok|failed|skipped, message }`,
+   `message` is one line of at most 80 characters),
    `pending` (`{ ipa, expires }`, while a built IPA waits to be installed) and `runner`
    (`{ node, script, path, env }`, to start a run with the agent's environment). Swipes, a
    macOS menu bar app, reads these keys to show the status and starts runs through `runner`.

@@ -6,7 +6,9 @@
 // DAILY_MS old or the expiry is within RENEW_BEFORE_MS (--force skips this check);
 // otherwise it only records `lastCheck`. When the iPad is reachable (USB or Wi-Fi) and
 // no `tauri ios dev` runs, it first installs a pending IPA (built earlier, install
-// failed) if its profile has more than a day left. Else it makes sure an unexpired
+// failed) if its profile has more than a day left; if that install fails while the iPad
+// is locked or out of reach, the IPA is kept for the next run, else it is dropped and the
+// run goes on. Without a pending IPA (or after dropping it) it makes sure an unexpired
 // provisioning profile exists (if not, an `xcodebuild -allowProvisioningUpdates` pass
 // registers the iPad and creates one; that build fails later and its exit code is
 // ignored), builds this working tree (`tauri ios build --export-method debugging`,
@@ -104,6 +106,17 @@ export function classifyFailure(output, step) {
   if (/Communication with Apple failed/.test(o)) return 'signing failed: Apple unreachable';
   return `${step} failed`;
 }
+
+/**
+ * Whether to keep a pending IPA after its install failed with `message` (from classifyFailure):
+ * only while the iPad is locked or no longer `reachable`. Any other failure may last, so the
+ * pending build is dropped and the run rebuilds.
+ */
+export const keepPendingAfterFailure = (message, reachable = true) => message === 'iPad locked' || !reachable;
+
+/** The message recorded in lastAttempt: the first non-empty line, at most 80 characters. */
+export const attemptMessage = (message) =>
+  (String(message ?? '').split('\n').map((l) => l.trim()).find(Boolean) ?? '').slice(0, 80);
 
 /** Shallow merge that keeps unknown keys; a patch value of `undefined` deletes the key. */
 export function mergeState(state, patch) {
@@ -287,7 +300,8 @@ function run({ force, trigger }) {
   if (!lock(p)) { log('another run is in progress'); return 0; }
   let state = readState(p);
   const save = (patch) => { state = mergeState(state, patch); writeState(p, state); };
-  const attempt = (result, message) => save({ lastAttempt: { at: new Date().toISOString(), trigger, result, message } });
+  const attempt = (result, message) =>
+    save({ lastAttempt: { at: new Date().toISOString(), trigger, result, message: attemptMessage(message) } });
   /** Records a successful install of a build signed until `expires` (ms). */
   const installed = (expires) => {
     const next = new Date(expires).toISOString();
@@ -325,18 +339,27 @@ function run({ force, trigger }) {
     }
 
     // A build whose install failed earlier: install it while its profile has more than a day left.
+    // If that fails while the iPad is locked or gone, keep it for the next run; after any other
+    // failure, drop it and rebuild now.
     const pending = state.pending;
     if (pending && existsSync(pending.ipa) && Date.parse(pending.expires) - now > PENDING_MIN_MS) {
       log(`installing the pending build (signed until ${pending.expires})`);
-      const r = installIpa(pending.ipa, state.device);
+      let r;
+      try { r = installIpa(pending.ipa, state.device); } catch (e) { r = { ok: false, msg: e.message }; }
       if (r.ok) { installed(r.expires); return 0; }
-      const msg = classifyFailure(r.out, 'install');
+      const msg = r.msg ?? classifyFailure(r.out, 'install');
       attempt('failed', msg);
-      notify('Installing on the iPad failed; see the log.');
-      log(`install failed: ${msg}`);
-      return 1;
+      if (keepPendingAfterFailure(msg, deviceReachable(listDevices(), state.device))) {
+        notify('Installing on the iPad failed; see the log.');
+        log(`install failed: ${attemptMessage(msg)}; the build is kept for the next run`);
+        return 1;
+      }
+      log(`install of the pending build failed: ${attemptMessage(msg)}; dropping it and rebuilding`);
+      save({ pending: undefined });
+      rmSync(p.pendingIpa, { force: true });
+    } else if (pending) {
+      save({ pending: undefined });
     }
-    if (pending) save({ pending: undefined });
 
     provisioningPass(devices, state.device);
     log(`building (${left})`);

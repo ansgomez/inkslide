@@ -7,8 +7,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  agentPlist, classifyFailure, DAILY_MS, deviceReachable, devServerRunning, INTERVAL_S, LABEL, mergeState, needsRenewal,
-  pairedDevices, parseRunArgs, paths, RENEW_BEFORE_MS, udidFor, validProfile,
+  agentPlist, attemptMessage, classifyFailure, DAILY_MS, deviceReachable, devServerRunning, INTERVAL_S, keepPendingAfterFailure, LABEL,
+  mergeState, needsRenewal, pairedDevices, parseRunArgs, paths, RENEW_BEFORE_MS, udidFor, validProfile,
 } from '../scripts/ios-refresh.mjs';
 
 const H = 3600e3;
@@ -42,6 +42,23 @@ test('classifyFailure maps tool output to a short message', () => {
   assert.equal(classifyFailure('Communication with Apple failed: offline', 'build'), 'signing failed: Apple unreachable');
   assert.equal(classifyFailure('something else', 'build'), 'build failed');
   assert.equal(classifyFailure('something else', 'install'), 'install failed');
+});
+
+test('keepPendingAfterFailure keeps the pending build only while the iPad is locked or out of reach', () => {
+  assert.equal(keepPendingAfterFailure('iPad locked'), true);
+  assert.equal(keepPendingAfterFailure('install failed', false), true);
+  assert.equal(keepPendingAfterFailure('install failed'), false);
+  assert.equal(keepPendingAfterFailure('install failed', true), false);
+  assert.equal(keepPendingAfterFailure('signing failed: no device registered'), false);
+  assert.equal(keepPendingAfterFailure('ENOENT: no such file'), false);
+});
+
+test('attemptMessage keeps the first non-empty line, at most 80 characters', () => {
+  assert.equal(attemptMessage('install failed'), 'install failed');
+  assert.equal(attemptMessage('Command failed: unzip\nerror: bad zip\n  at x'), 'Command failed: unzip');
+  assert.equal(attemptMessage('\n  \nsecond line'), 'second line');
+  assert.equal(attemptMessage('x'.repeat(200)).length, 80);
+  assert.equal(attemptMessage(undefined), '');
 });
 
 test('mergeState keeps unknown keys and deletes keys patched to undefined', () => {
