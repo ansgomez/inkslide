@@ -202,16 +202,29 @@ All commands below run in `apps/mobile` (or prefix them with `pnpm --filter @ink
    app keeps its data (notes); deleting the app deletes them.
 7. Keep it signed (free Apple ID): `pnpm ios-refresh install` adds a launchd agent
    (`scripts/ios-refresh.mjs`, `~/Library/LaunchAgents/io.github.ansgomez.inkslide.ios-refresh.plist`)
-   that checks every 4 hours and at login. With more than 2 days of signature left it does
-   nothing. Otherwise, when the iPad is reachable (USB, or Wi-Fi with *Connect via network* on
-   in Xcode's device window) and no `tauri ios dev` runs, it builds this working tree with
-   `tauri ios build --export-method debugging` (which renews the profile through
-   `-allowProvisioningUpdates`), installs it and records the new expiry. It runs at background
-   priority with `CARGO_BUILD_JOBS=2` and sends a notification when a build fails or when the
-   app expires within a day while the iPad is out of reach. `pnpm ios-refresh status` shows
-   the expiry, `run --force` rebuilds now, `uninstall` removes the agent; the log is
-   `~/Library/Logs/inkslide-ios-refresh.log`. An install made by hand (`ios dev`) is not
-   recorded, so the agent may rebuild earlier than needed, never later.
+   that checks every 4 hours and at login, and rebuilds daily: when the last install is more
+   than 20 hours old or less than 2 days of signature are left. Otherwise it only records the
+   check. When the iPad is reachable (USB, or Wi-Fi with *Connect via network* on in Xcode's
+   device window) and no `tauri ios dev` runs, it first installs a build whose install failed
+   earlier, if its profile has more than a day left. Else it checks for an unexpired
+   provisioning profile in `~/Library/Developer/Xcode/UserData/Provisioning Profiles`; if there
+   is none, a provisioning pass (`xcodebuild -allowProvisioningUpdates` for the iPad's UDID)
+   registers the iPad and creates one (that build fails later, which is expected). Then it
+   builds this working tree with `tauri ios build --export-method debugging` (after a signing
+   error: one more provisioning pass and one retry), keeps the IPA as `pending.ipa`, installs
+   it and records the new expiry. It runs at background priority with `CARGO_BUILD_JOBS=2` and
+   sends a notification when a build or install fails or when the app expires within a day
+   while the iPad is out of reach. `pnpm ios-refresh status` shows the expiry, `run --force`
+   rebuilds now, `uninstall` removes the agent; the log is `~/Library/Logs/inkslide-ios-refresh.log`.
+   `run --trigger agent|ipad|manual` records what started a run (the agent passes `agent`, the
+   default is `manual`). The state, `~/Library/Application Support/inkslide-ios-refresh/state.json`
+   (written atomically), holds `device`, `expires`, `installed` (last successful install),
+   `warned`, `lastCheck`, `lastAttempt` (`{ at, trigger, result: ok|failed|skipped, message }`),
+   `pending` (`{ ipa, expires }`, while a built IPA waits to be installed) and `runner`
+   (`{ node, script, path, env }`, to start a run with the agent's environment). Swipes, a
+   macOS menu bar app, reads these keys to show the status and starts runs through `runner`.
+   An install made by hand (`ios dev`) is not recorded, so the agent may rebuild earlier than
+   needed, never later.
 
 Steps 1-6 ran on macOS 26 with Xcode 26.3 and an iPad Air (M4) on a free Apple ID.
 

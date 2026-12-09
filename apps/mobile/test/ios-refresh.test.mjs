@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   agentPlist, classifyFailure, DAILY_MS, deviceReachable, devServerRunning, INTERVAL_S, LABEL, mergeState, needsRenewal,
-  pairedDevices, paths, RENEW_BEFORE_MS, udidFor, validProfile,
+  pairedDevices, parseRunArgs, paths, RENEW_BEFORE_MS, udidFor, validProfile,
 } from '../scripts/ios-refresh.mjs';
 
 const H = 3600e3;
@@ -96,7 +96,7 @@ test('paths stay under the given home', () => {
 
 test('the agent plist is valid, escaped, and runs `run` at background priority', () => {
   const s = agentPlist({ node: '/n/node', script: '/a & b/ios-refresh.mjs', pathEnv: '/n:/usr/bin', log: '/l/x.log' });
-  assert.match(s, /<string>\/a &amp; b\/ios-refresh\.mjs<\/string><string>run<\/string>/);
+  assert.match(s, /<string>\/a &amp; b\/ios-refresh\.mjs<\/string><string>run<\/string><string>--trigger<\/string><string>agent<\/string>/);
   assert.match(s, new RegExp(`<integer>${INTERVAL_S}</integer>`));
   assert.match(s, /<key>ProcessType<\/key><string>Background<\/string>/);
   assert.match(s, /<key>CARGO_BUILD_JOBS<\/key><string>2<\/string>/);
@@ -109,4 +109,12 @@ test('the agent plist is valid, escaped, and runs `run` at background priority',
       assert.equal(r.status, 0, r.stdout + r.stderr);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
+});
+
+test('parseRunArgs reads --force and --trigger (default and fallback: manual)', () => {
+  assert.deepEqual(parseRunArgs(['--force', '--trigger', 'ipad']), { force: true, trigger: 'ipad' });
+  assert.deepEqual(parseRunArgs(['--trigger', 'agent']), { force: false, trigger: 'agent' });
+  assert.deepEqual(parseRunArgs(['--trigger', 'bogus']), { force: false, trigger: 'manual' });
+  assert.deepEqual(parseRunArgs(['--trigger']), { force: false, trigger: 'manual' });
+  assert.deepEqual(parseRunArgs([]), { force: false, trigger: 'manual' });
 });
